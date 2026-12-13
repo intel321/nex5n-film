@@ -8,8 +8,9 @@ owner's camera (firmware 1.00) read through the updater shell, with a full NAND 
 system read through service mode. The screen is drawn from userspace (`im.elf`: `/dev/mem`,
 `/dev/uio0`), not through Linux framebuffer devices. The OSD plane is found and decoded: 640 × 480
 RGBA4444 at physical `0x859BF000`, double-buffered with `0x85929000`. A frame is shown by a
-message to Sony's display component VDF (`libObj.so` `0x5a1d98`), not a register write. Next,
-offline: Ghidra on `libObj.so`. As far as the search went,
+message to Sony's display component VDF (`libObj.so` `0x5a1d98`), not a register write. Each
+frame is a GRM bitmap, and all 17 `GRM_*` functions can be replaced by a library preloaded into
+`im.elf` (Sony's loader supports `LD_PRELOAD`). That is the most promising stage 2 path. As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -228,12 +229,49 @@ Read from the NAND dump's `/usr` with the tools in `research/re/` (below).
    shown. This gives the most control. Restarting the camera program is a risk to weigh with the
    owner first.
 
-**Next (offline):** Ghidra headless in Docker on `libObj.so`. Find who supplies the address to
-`0x5a24d0` (the buffer flip), how `SetOsdArea`/`SetOsdMix` are used (a spare layer?), and how
-`im.elf` is started (init scripts on nflasha3's `initrd.img`), for option 3.
+### Stage 2 groundwork, Ghidra (offline, 2026-12-13)
 
-**Tools (`research/re/`, run in Docker):** `docker build -t nex5n-re:1 research/re` builds an image
-with binutils for ARM, pyelftools and capstone. Then:
+Ghidra 12.2 headless in Docker (`research/re/ghidra/`). Analysis of `libObj.so` takes ~20 min; the
+project is saved in `research/tools/ghidra-proj` and the report in
+`research/camera/2026-12-13/ghidra/trace1.txt` (both git-ignored: decompiled Sony code).
+
+- **A frame is a GRM bitmap.** `FUN_0059edc2` shows a frame. It takes the bitmap at `this+0x2c` and
+  calls `GRM_bitmapGetPhysicalAddress` and `GRM_bitmapGetRowPixelCount`. It passes the address and
+  sizes through `0x5a17dc` → `0x5a24d0` → `0x5a1d98`, which builds the `OsdImageSize` message for
+  VDF. Other senders: `0x5a29c0`, `0x5ad024`, and a dispatcher at `0x5a3e74`. The renderer's
+  `ExecCommandSetOsdArea…` handlers are a separate group around `0x1b1692`–`0x1b5f16`.
+- **GRM is a small exported API in `libObj.so`** (17 functions): `GRM_bitmapCreate`,
+  `…CreateComposite`, `…GetPhysicalAddress`, `…GetRowPixelCount`, `…GetSubRectangle`,
+  `…WriteLockBits` and `…WriteUnlockBits`; `GRM_screenGetOnBitmap` (the bitmap on screen);
+  `GRM_gpermFillrect` and `GRM_gpermRectblit` (the GPE engine); and `GRM_fbrm…YUV`.
+- **Each of the 17 is called through `libObj.so`'s PLT**, its calls to itself included (all have
+  `JUMP_SLOT` relocations), and there is no `DT_SYMBOLIC`. So a library preloaded into `im.elf` can
+  replace any of them. It can call the original through `dlsym`, and can draw with Sony's own
+  calls.
+- **Preloading is supported.** Sony's loader `/lib/sonyld.so` reads `LD_PRELOAD`,
+  `LD_LIBRARY_PATH`, `LD_BIND_NOW` and `LD_DEBUG`. The launcher `/usr/bin/bootin.elf` already has
+  a LeakTracer mode that starts `im.elf` with `LD_PRELOAD=/usr/lib/LeakTracer.so`, and a gdb mode.
+  The mode comes from `/setting/mode/dmode`, which is on flash: **changing it is a lasting write
+  (owner's OK; stage 3 territory).** `im.elf` runs as roughly `im.elf debug <targets sgrulia>
+  lazy-global`; the exact argument split was lost in the console capture.
+
+**So option 3 is concrete:** a small ARM library preloaded into `im.elf` that wraps
+`GRM_bitmapGetPhysicalAddress`. `im.elf` calls it for each frame just before showing it, and the
+wrapper can draw the film UI into that bitmap first (`GRM_bitmapWriteLockBits`, or GPE
+`GRM_gpermRectblit`), then return the real address. To work out first:
+1. how to start `im.elf` with our `LD_PRELOAD` without a lasting change. `im.elf` serves the
+   service-mode console itself, so restarting it from there drops the USB session;
+2. the bitmap structure and pixel format through GRM's own calls;
+3. a toolchain whose output loads under Sony's libc (`libsonyc`, ARMv6, EABI): build with
+   `-nostdlib` against the camera's own `.so` files.
+
+**Tools (`research/re/`, run in Docker).** Ghidra: `docker build -t nex5n-ghidra:12.2
+research/re/ghidra` (Ghidra 12.2, checked against the release's SHA-256, on JDK 25). Then run
+`analyzeHeadless` with `-loader ElfLoader -loader-imagebase 0`, so Ghidra's addresses match
+readelf's. Use `-preScript FastAnalysis.java`, then `-postScript Trace.java <out> <depth>
+<hex address | str:text>…`; the full command is in the 2026-12-13 session log. To reuse the saved
+project without analysing again: `-process libObj.so -noanalysis`. `docker build -t nex5n-re:1
+research/re` builds an image with binutils for ARM, pyelftools and capstone. Then:
 - `xref.py <elf> <hex>…`: code that loads a constant from a literal pool;
 - `dis.py <elf> <start> <end>`: Thumb disassembly, labelled with literals, strings and PLT names;
 - `callers.py <elf> <name part>`: calls to an import, through PLT stubs and veneers;
@@ -289,6 +327,22 @@ Mount the libraries read-only, e.g.
   exit steps (console off, StopSenser), now `stage1_live.py --leave`. Note: the live system's
   BusyBox (1.13.4, in `initrd.img` on nflasha3) has `sort`, `dd`, `od` and `gzip`, but `/bin` has
   no links for most of them: call them as `busybox <name>`.
+- **2026-12-13, offline, Ghidra:** no camera. The first run failed: Ghidra 12.2 needs JDK 25. On
+  JDK 25 it imported and analysed `libObj.so` in ~20 min (8 CPUs, ~1.5 GB), with harmless
+  `VarnodeContext` errors, then ran `Trace.java`. The command, from the repo root:
+  `docker run --rm -v "<dump>\nflasha8_unpacked_unpacked\lib:/lib_cam:ro" -v
+  "%CD%\research\re\ghidra:/scripts:ro" -v "%CD%\research\tools\ghidra-proj:/proj" -v
+  "%CD%\research\camera\2026-12-13\ghidra:/out" nex5n-ghidra:12.2 /proj nex5n -import
+  /lib_cam/libObj.so -loader ElfLoader -loader-imagebase 0 -scriptPath /scripts -preScript
+  FastAnalysis.java -postScript Trace.java /out/trace1.txt 3 5a24d0 5a1d98
+  str:ExecCommandSetOsdArea -max-cpu 8`.
+- **2026-12-13, Windows driver:** at the owner's request, the libusb-win32 driver came off the camera
+  in mass storage mode (the owner removed the device and its package in Device Manager), and the
+  camera mounts as `D:` again. The service-mode device (`054C:0336`) was removed too. Its package
+  `oem150.inf` (`sony_usb_device.inf`, libwdi) is still in the driver store, because the second
+  admin prompt was cancelled. It only binds in service mode. To delete it, from an admin
+  terminal: `pnputil /delete-driver oem150.inf /uninstall /force` (this pnputil wants `/`
+  switches, not `--`). The next service-mode session needs Zadig on `054C:0579` again.
 
 ## Sources
 

@@ -74,18 +74,23 @@ as a roll.
 Follow `research/NOTES.md`: stages 0–4 by risk, rules and a session log. Stage 0's inventory is
 done. Stage 1 is done (2026-12-13): `research/stage1.py` read the camera (firmware 1.00) through
 the updater shell and saved a full NAND backup to `research/camera/` (git-ignored).
-`research/stage1_live.py` read the live system through service mode. The libusb-win32 driver
-(Zadig) is installed for `054C:0579` and `054C:0336`, so **the camera doesn't show up as a drive**
-until the owner removes it in Device Manager. Key result: the camera program `im.elf` draws from
+`research/stage1_live.py` read the live system through service mode. That needs the libusb-win32
+driver (Zadig) on `054C:0579` and `054C:0336`, and while it's on `0579` the camera doesn't show up
+as a drive; it was removed again on 2026-12-13. Key result: the camera program `im.elf` draws from
 userspace (`/dev/mem`, `/dev/uio0`), and keys and touch come over uipc; there are no Linux fb or
 input devices. Memory is tight (Linux has 80 MB, 0.7 MB free). **The screen's OSD plane is
 found:** 640 × 480 RGBA4444 at physical `0x859BF000`, with a second buffer at `0x85929000`. It was
 read with `stage1_live.py --dd` and decoded with `research/od_to_bin.py`. Offline (`research/re/`,
 Docker): `im.elf` draws with the GPE 2D engine, and shows a frame by sending an `OsdImageSize`
 message (the address) to Sony's display component VDF; the message is built at `libObj.so`
-`0x5a1d98`. Three stage 2 options are listed in NOTES. Next: Ghidra headless on `libObj.so`, for
-who supplies that address. If a session leaves the camera in service mode,
-`stage1_live.py --leave` brings it back.
+`0x5a1d98`. Ghidra (`research/re/ghidra/`, Docker, JDK 25): each frame is a GRM bitmap, and the
+17 exported `GRM_*` functions (`GRM_screenGetOnBitmap`, `GRM_bitmapWriteLockBits`,
+`GRM_gpermRectblit`, …) are all called through the PLT. So a library preloaded into `im.elf`
+(Sony's loader honours `LD_PRELOAD`) can hook a frame and draw into it. Next: how to start `im.elf`
+with our preload without a lasting change, and an ARM toolchain that loads under Sony's libc.
+If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
+**The libusb driver is off the camera's mass-storage mode** (it mounts as `D:`). Service mode will
+need Zadig again.
 
 ## Rules
 
