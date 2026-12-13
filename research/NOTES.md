@@ -6,8 +6,9 @@ counter and a viewfinder HUD on the NEX-5N itself, as M-Film does on a Canon wit
 **Status (2026-12-13):** stages 0 and 1 done. Firmware 1.02 unpacked and inventoried. The
 owner's camera (firmware 1.00) read through the updater shell, with a full NAND backup, and the live
 system read through service mode. The screen is drawn from userspace (`im.elf`: `/dev/mem`,
-`/dev/uio0`), not through Linux framebuffer devices. Next: the physical addresses `im.elf` maps,
-and `libObj.so` offline. As far as the search went,
+`/dev/uio0`), not through Linux framebuffer devices. The OSD plane is found and decoded: 640 × 480
+RGBA4444 at physical `0x859BF000`, double-buffered with `0x85929000`. Next, offline: how `im.elf`
+flips the buffers (`libObj.so`, `grm`). As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -162,12 +163,35 @@ Output: `research/camera/2026-12-13/live.txt`, `live-2.txt`. The console is Busy
   `viewStlRecClassic.uxc` (the still-shooting screen), `master_rec.uxc`, `image_cmn.uxc` and
   `image_skin1.uxc`.
 
-**Next (stage 1 follow-up, read-only):** `grep -E 'mem|uio' /proc/<im.elf pid>/maps`, which gives
-the physical addresses `im.elf` maps through `/dev/mem` (the screen planes should be among them),
-and `cat /sys/class/uio/uio0/maps/map*/addr size`. **Offline:** `libObj.so`'s functions behind
-`ObjDisplay`, `ObjRenderer` and `grm_gpe` (Ghidra), for the plane format and how a frame is put on
-screen. That decides stage 2: draw straight into a plane through `/dev/mem`, or call Sony's own
-functions.
+### Stage 1, the screen plane (2026-12-13, service mode, read only)
+
+- **`stage1_live.py --maps`** (`live-3.txt`): `im.elf` maps 37 pieces of `/dev/mem`. Registers:
+  `0xf5000000`, `0xf5060000` (`gpe`, also through `uio0`, 64 KB) and `0xf3804000`. RAM inside
+  Linux's 80 MB (`0x82d90000`–`0x83080000`, probably driver buffers) and above it
+  (`0x85581000`–`0x85f60000`). Two pieces are **614,400 bytes, back to back, at `0x85929000` and
+  `0x859BF000`**: 640 × 480 × 2 bytes each. Others: `0x85581000` (3 MB), `0x85881000` (640 KB),
+  `0x82df9000` (496 KB, mapped twice), `0x85b47000` (400 KB, mapped four times).
+- **Service mode's memory read** (pmca `readMemory`, command `0xff03`) times out on every address,
+  the boot ROM included: it doesn't work on this camera.
+- **`stage1_live.py --dd`** (`live-4.txt`) reads the planes with the camera's own tools instead:
+  `busybox dd` from `/dev/mem` (`read()` works above `mem=80M`), printed with `busybox od -X`, whose
+  repeated lines collapse to `*`, so 1.2 MB comes out as 170 KB of text. `research/od_to_bin.py` turns
+  that back into bytes and PNGs (`research/camera/2026-12-13/screen/`).
+- **Result: `0x859BF000` is the screen as it was shown.** It is 640 × 480 **RGBA4444**: 16-bit
+  little-endian words, red in the top 4 bits and alpha in the bottom 4. It shows the "USB Mode /
+  Mass Storage" screen with the battery level, plus shooting-screen icons (D-R OFF, ISO, help) left
+  in its transparent part. `0x85929000` was all zero: the other buffer. Transparent pixels must show
+  a separate live-view plane underneath. The camera's md5 matched the blank plane, but not the
+  shown one, which was redrawn between the dump and the md5.
+
+**What it means for stage 2:** a film UI can draw the way `im.elf` does: 640 × 480 RGBA4444 into an
+OSD plane, through `/dev/mem`. To work out before writing anything:
+- which buffer is shown, and how `im.elf` flips between them (a display register, likely in the
+  `0xf5000000`, `0xf5060000` or `0xf3804000` pages);
+- whether the hardware has a spare layer, so we don't fight `im.elf`'s redraws.
+
+Do that offline: Ghidra on `libObj.so` and the `grm` libraries. Don't read the registers live: a
+read can have side effects.
 
 ## Rules
 
@@ -208,6 +232,14 @@ functions.
   back on. `stage1_live.py` now writes output as it arrives and logs a failure at the end instead
   of crashing. Runs 2 and 3 were clean, and the camera went back to `054C:0579` each time. Run 2's
   per-process loop needed `sort`/`tr`, which the camera lacks; run 3 used plain loops.
+- **2026-12-13, the screen plane (owner: "run the next step"):** `--maps` ran clean. `--screen`
+  (service mode's memory read) timed out twice, on the boot ROM too, and each time the camera went
+  back to `054C:0579` by itself. `--dd` read both planes. Its console reader then died when the
+  output went quiet (a name clash: `end` was both the end marker and the deadline; now fixed), so
+  the process was stopped. The camera, left in service mode, was brought back with pmca's own two
+  exit steps (console off, StopSenser), now `stage1_live.py --leave`. Note: the live system's
+  BusyBox (1.13.4, in `initrd.img` on nflasha3) has `sort`, `dd`, `od` and `gzip`, but `/bin` has
+  no links for most of them: call them as `busybox <name>`.
 
 ## Sources
 

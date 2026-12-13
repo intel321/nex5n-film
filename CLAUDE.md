@@ -78,8 +78,11 @@ the updater shell and saved a full NAND backup to `research/camera/` (git-ignore
 (Zadig) is installed for `054C:0579` and `054C:0336`, so **the camera doesn't show up as a drive**
 until the owner removes it in Device Manager. Key result: the camera program `im.elf` draws from
 userspace (`/dev/mem`, `/dev/uio0`), and keys and touch come over uipc; there are no Linux fb or
-input devices. Memory is tight (Linux has 80 MB, 0.7 MB free). Next: `im.elf`'s `/dev/mem`
-mappings (read-only, service mode), then `libObj.so` offline.
+input devices. Memory is tight (Linux has 80 MB, 0.7 MB free). **The screen's OSD plane is
+found:** 640 × 480 RGBA4444 at physical `0x859BF000`, with a second buffer at `0x85929000`. It was
+read with `stage1_live.py --dd` and decoded with `research/od_to_bin.py`. Next, offline: Ghidra on
+`libObj.so` and `grm`, for how `im.elf` flips the buffers. If a session leaves the camera in
+service mode, `stage1_live.py --leave` brings it back.
 
 ## Rules
 

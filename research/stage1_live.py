@@ -11,7 +11,14 @@ Windows needs the libusb-win32 driver (Zadig) twice: on the camera in mass stora
 This script switches the camera, then waits up to 5 minutes for the second driver. Output goes to
 research/camera/<date>/live.txt (git-ignored).
 
-    research\\tools\\.venv\\Scripts\\python.exe -u research\\stage1_live.py
+    research\\tools\\.venv\\Scripts\\python.exe -u research\\stage1_live.py [option]
+
+    (none)    the survey: processes, /proc, /dev, open device files      -> live[-N].txt
+    --maps    im.elf's memory map, uio0, /proc/iomem                     -> live-N.txt
+    --dd      the two screen planes, as hex, with the camera's dd and od -> live-N.txt;
+              turn back into bytes with research/od_to_bin.py
+    --screen  the planes through service mode's memory read (fails on this camera)
+    --leave   take a camera stuck in service mode back to mass storage mode
 
 Afterwards, to use the camera normally again: Device Manager, "libusb-win32 devices", uninstall
 the camera's entries with "Delete the driver software" ticked.
@@ -31,7 +38,7 @@ os.chdir(PMCA)
 
 from pmca.commands.usb import importDriver, listDevices, senserShellCommand   # noqa: E402
 from pmca.platform.backend.senser import SenserPlatformBackend                # noqa: E402
-from pmca.usb.sony import SonySenserDevice                                    # noqa: E402
+from pmca.usb.sony import SonySenserAuthDevice, SonySenserCamera, SonySenserDevice  # noqa: E402
 
 OUT = os.path.join(HERE, "camera", datetime.date.today().isoformat())
 WAIT = 300
@@ -61,11 +68,66 @@ COMMANDS = [
 ]
 
 
+# --maps: where im.elf's screen planes live. Its threads are separate PIDs sharing one address
+# space, so print the maps of the first PID that loads libObj only.
+MAPS_COMMANDS = [
+    "echo '### START'",
+    "echo '### im.elf maps'; f=; for p in /proc/[0-9]*; do [ -z \"$f\" ] && grep -q libObj $p/maps 2>/dev/null && { echo \"== ${p#/proc/}\"; cat $p/maps; f=1; }; done",
+    "echo '### uio0'; cat /sys/class/uio/uio0/name; for m in /sys/class/uio/uio0/maps/map*; do echo \"$m addr=$(cat $m/addr) size=$(cat $m/size)\"; done",
+    "echo '### iomem'; cat /proc/iomem",
+    "echo '### END'",
+]
+
+
+# --screen: read candidate screen buffers out of the camera's physical memory with service mode's
+# memory-read command (read only). Addresses from im.elf's /dev/mem mappings (live-3.txt):
+# two 614,400-byte blocks back to back = 640 x 480 x 2 bytes, likely a double-buffered OSD plane.
+# 64 KB reads timed out on the first piece (2026-12-13): use 4 KB, and the boot ROM (read the same
+# way by pmca's own bootrom command, 0x6000 at once) as a known-good test first.
+SCREEN_REGIONS = [
+    (0xFFFF0000, 0x6000),       # boot ROM: compare with stage 1's bootrom.bin
+    (0x85929000, 0x96000),
+    (0x859BF000, 0x96000),
+]
+CHUNK = 0x1000
+
+
+def read_regions(camera):
+    for base, size in SCREEN_REGIONS:
+        name = f"mem_{base:08x}_{size:x}.bin"
+        step = size if base == 0xFFFF0000 else CHUNK
+        with open(os.path.join(OUT, name), "wb") as f:
+            for off in range(0, size, step):
+                try:
+                    f.write(camera.readMemory(base + off, min(step, size - off)))
+                except Exception as e:
+                    log(f"{name}: read failed at +0x{off:x}: {e!r}; stopping here")
+                    return
+                f.flush()
+        log(f"saved {name}: {size:,} bytes")
+
+
+# --dd: service mode's memory read fails even on the boot ROM (2026-12-13), so read the two
+# 640 x 480 x 2 candidate planes with the camera's own tools: `busybox dd` from /dev/mem (it has
+# large-file support) printed by `busybox od -X` (lines of repeats collapse to "*"). Read only.
+# On this kernel read() of /dev/mem may refuse RAM above mem=80M with "Bad address": a probe
+# block goes first, and a plane is dumped only if it reads.
+DD_PLANES = [(0x85929000, 150), (0x859BF000, 150)]      # 4 KB blocks
+DD_COMMANDS = ["echo '### START'"]
+for _base, _n in DD_PLANES:
+    _dd = f"busybox dd if=/dev/mem bs=4096 skip={_base // 4096} count={_n}"
+    DD_COMMANDS.append(
+        f"busybox dd if=/dev/mem of=/dev/null bs=4096 skip={_base // 4096} count=1 && "
+        f"{{ echo '### PLANE {_base:08x}'; {_dd} 2>/dev/null | busybox od -X; "
+        f"echo '### MD5'; {_dd} 2>/dev/null | busybox md5sum; }}")
+DD_COMMANDS.append('echo "### DUMP""DONE"')            # typed as DUMP""DONE, printed as DUMPDONE
+
+
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def run_terminal(backend, commands, path, timeout=240):
+def run_terminal(backend, commands, path, timeout=240, end=b"### END", need=2):
     """Types the commands into the camera's console and writes what it prints to path as it comes,
     until ### END. A failure at the end (the 2026-12-13 run lost its output that way) keeps the file."""
     ours, theirs = socket.socketpair()
@@ -78,13 +140,13 @@ def run_terminal(backend, commands, path, timeout=240):
         for c in commands:
             ours.sendall((c + "\n").encode("latin1"))
             time.sleep(0.5)
-        end = time.time() + timeout
+        deadline = time.time() + timeout
         ours.settimeout(1)
-        while time.time() < end:
+        while time.time() < deadline:
             try:
                 d = ours.recv(65536)
             except socket.timeout:
-                if out.count(b"### END") >= 2:      # once echoed as typed, once printed
+                if out.count(end) >= need:          # default: once echoed as typed, once printed
                     break
                 continue
             except OSError:
@@ -113,18 +175,24 @@ def session(camera):
     log("service mode: connected to the live system")
     backend = SenserPlatformBackend(camera)
     backend.start()
+    if "--screen" in sys.argv:
+        read_regions(camera)
+        return
     path, n = os.path.join(OUT, "live.txt"), 1
     while os.path.exists(path):                     # keep earlier runs
         n += 1
         path = os.path.join(OUT, f"live-{n}.txt")
-    data = run_terminal(backend, COMMANDS, path)
+    if "--dd" in sys.argv:
+        data = run_terminal(backend, DD_COMMANDS, path, timeout=900, end=b"### DUMPDONE", need=1)
+    else:
+        data = run_terminal(backend, MAPS_COMMANDS if "--maps" in sys.argv else COMMANDS, path)
     log(f"saved {os.path.basename(path)}: {len(data):,} bytes" + ("" if data.count(b"### END") >= 2 else " (no END marker: cut short)"))
 
 
 def wait_for_senser(seconds):
     end = time.time() + seconds
     with importDriver("libusb") as driver:
-        while time.time() < end:
+        while time.time() < deadline:
             try:
                 devices = list(listDevices(driver, True))
                 if len(devices) == 1 and isinstance(devices[0], SonySenserDevice):
@@ -135,7 +203,26 @@ def wait_for_senser(seconds):
     return False
 
 
+def leave_service():
+    """--leave: end a service-mode session whose process died (2026-12-13), with the two steps pmca
+    ends every session with: console off, then StopSenser. The camera returns to 054C:0579."""
+    with importDriver("libusb") as driver:
+        devices = [d for d in listDevices(driver, True) if isinstance(d, SonySenserDevice)]
+        if not devices:
+            log("no camera in service mode")
+            return
+        try:
+            SonySenserCamera(devices[0]).setTerminalEnable(False)
+        except Exception as e:
+            log(f"console off failed: {e!r} (going on)")
+        SonySenserAuthDevice(devices[0].driver).stop()
+        log("StopSenser sent: the camera should be back in mass storage mode")
+
+
 if __name__ == "__main__":
+    if "--leave" in sys.argv:
+        leave_service()
+        sys.exit()
     os.makedirs(OUT, exist_ok=True)
     log(f"output: {OUT}")
     if "--wait" not in sys.argv:
