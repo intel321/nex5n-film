@@ -4,8 +4,10 @@
 counter and a viewfinder HUD on the NEX-5N itself, as M-Film does on a Canon with Magic Lantern.
 
 **Status (2026-12-13):** stages 0 and 1 done. Firmware 1.02 unpacked and inventoried. The
-owner's camera (firmware 1.00) read through the updater shell, with a full NAND backup. Next is
-the live system through serviceshell. As far as the search went,
+owner's camera (firmware 1.00) read through the updater shell, with a full NAND backup, and the live
+system read through service mode. The screen is drawn from userspace (`im.elf`: `/dev/mem`,
+`/dev/uio0`), not through Linux framebuffer devices. Next: the physical addresses `im.elf` maps,
+and `libObj.so` offline. As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -127,11 +129,45 @@ Read through the updater shell by `research/stage1.py`; the dumps are in `resear
   MPCore), 512 MB RAM (`mem=512M@0x80000000`, with 448 MB reserved at 0x84000000, likely for
   `av-cam.bin` and image buffers), console on `ttyAM0` at 115200 (`console=ttyAM0,115200n8`).
 
-**Next:** the live system. The updater shell can't see it, but Sony-PMCA-RE's **serviceshell**
-runs commands on the running camera software. It needs the libusb-win32 driver put in with Zadig
-(the owner's OK: a system change). There: `ps` (the UI process), `ls -l /proc/<pid>/fd` (which
-devices the UI holds open), `cat /proc/devices`, `/proc/bus/input/devices`. Offline meanwhile:
-the imports of `libObj.so` and the `grm` libraries, to find the drawing calls.
+### Stage 1, live system (2026-12-13, service mode)
+
+Read by `research/stage1_live.py` through Sony-PMCA-RE's service mode, with the libusb-win32 driver
+(Zadig 2.9) on the camera in mass storage mode (`054C:0579`) and in service mode (`054C:0336`).
+Output: `research/camera/2026-12-13/live.txt`, `live-2.txt`. The console is BusyBox ash in
+`/usr/share/app`, with **no `sort`, `tr` or `uniq`**.
+
+- **The running kernel** is 1.00's (#1, 16 Jul 2011). Root is axfs, `/usr` is nflasha8 mounted
+  **ext2** read-only, and `/system` is nflasha3 as vfat. Kernel command line: **`mem=80M`**, so Linux
+  gets 80 MB of the 512 MB, plus warm-boot settings (`warm.mode=2`, `wbimem=` regions,
+  `cmpr.path=/system/sabin/ssboot.bin`).
+- **Memory is tight:** MemTotal 56 MB, **MemFree 0.7 MB** with the camera idle on USB. Anything
+  we run on the camera must be small.
+- **No Linux display or input devices are in use**, confirmed on the live system:
+  `/proc/bus/input/devices` and `/sys/class/input` are empty, there is no `/proc/fb` and no
+  `/sys/class/graphics`, and no fb major in `/proc/devices`. `fb0`, `fb1` and `event0–2` are unused
+  nodes.
+- **The camera software is one program, `/usr/bin/im.elf`**, with ~120 tasks (Sony's pthreads give
+  each thread its own PID). Its threads name the job: input `I-InputMain`, `I-InputRecv`,
+  `I-InputEvent`, `I-InputRepeat`; touch panel `I-TpMain`, `I-TpRecv`; display `ObjDisplay`,
+  `ObjRenderer`, `grm_gpe`, `grm_infra`, `uxengine_res1`; the app `Appframework`; plus
+  `uipc_proxy_*` and `i2c_uipc`. Also running: `bootin.elf`.
+- **What `im.elf` holds open:** `/dev/mem` (physical memory), `/dev/uio0` (a userspace driver; in
+  the updater, `uio_pdrv.0` is at `0xf5060000`, next to the `gpe` interrupt), `/dev/uipc`,
+  `/dev/stream`, `/dev/stream2`, `/dev/hdmi`, `/dev/cec`, `/dev/cnflasha4`, `/dev/mmca`, and the USB
+  gadget nodes. **So the screen is most likely drawn from userspace:** the GPE graphics engine through
+  `uio0`, into planes in physical memory mapped through `/dev/mem`. Keys and touch arrive as uipc
+  messages from the other system (`av-cam.bin`).
+- **Its 66 mappings include** `libObj.so`, `libosal_uipc.so`, `libosal_utm.so`, `libMWF.so`,
+  `libmpr.so`, `viewUnified6.so`, `dataflowInfraFramework.so`, and screen resources such as
+  `viewStlRecClassic.uxc` (the still-shooting screen), `master_rec.uxc`, `image_cmn.uxc` and
+  `image_skin1.uxc`.
+
+**Next (stage 1 follow-up, read-only):** `grep -E 'mem|uio' /proc/<im.elf pid>/maps`, which gives
+the physical addresses `im.elf` maps through `/dev/mem` (the screen planes should be among them),
+and `cat /sys/class/uio/uio0/maps/map*/addr size`. **Offline:** `libObj.so`'s functions behind
+`ObjDisplay`, `ObjRenderer` and `grm_gpe` (Ghidra), for the plane format and how a frame is put on
+screen. That decides stage 2: draw straight into a plane through `/dev/mem`, or call Sony's own
+functions.
 
 ## Rules
 
@@ -165,6 +201,13 @@ the imports of `libObj.so` and the `grm` libraries, to find the drawing calls.
   Windows was still setting up the drive. The script now waits 3 s and retries. Then everything
   read in about a minute (the NAND at ~2.3 MB/s), the shell exited, and the camera restarted
   normally (`054C:0579`). Findings above.
+- **2026-12-13, live system (owner's OK for Zadig):** Zadig 2.9 (signed by Akeo Consulting) put
+  libusb-win32 on `054C:0579`, then on `054C:0336` after the switch. First run: the commands ran,
+  but disabling the console at the end got no answer, the script crashed, and the output was lost.
+  pmca's cleanup took the camera out of service mode and it dropped off USB; the owner turned it
+  back on. `stage1_live.py` now writes output as it arrives and logs a failure at the end instead
+  of crashing. Runs 2 and 3 were clean, and the camera went back to `054C:0579` each time. Run 2's
+  per-process loop needed `sort`/`tr`, which the camera lacks; run 3 used plain loops.
 
 ## Sources
 

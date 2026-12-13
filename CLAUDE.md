@@ -73,10 +73,13 @@ as a roll.
 
 Follow `research/NOTES.md`: stages 0–4 by risk, rules and a session log. Stage 0's inventory is
 done. Stage 1 is done (2026-12-13): `research/stage1.py` read the camera (firmware 1.00) through
-the updater shell and saved a full NAND backup to `research/camera/` (git-ignored). Key result:
-Sony's UI doesn't draw or read keys through Linux framebuffer or input devices. Next is the live
-system through serviceshell (needs Zadig: ask the owner first), and offline, the drawing calls in
-`libObj.so` and `share/grm`.
+the updater shell and saved a full NAND backup to `research/camera/` (git-ignored).
+`research/stage1_live.py` read the live system through service mode. The libusb-win32 driver
+(Zadig) is installed for `054C:0579` and `054C:0336`, so **the camera doesn't show up as a drive**
+until the owner removes it in Device Manager. Key result: the camera program `im.elf` draws from
+userspace (`/dev/mem`, `/dev/uio0`), and keys and touch come over uipc; there are no Linux fb or
+input devices. Memory is tight (Linux has 80 MB, 0.7 MB free). Next: `im.elf`'s `/dev/mem`
+mappings (read-only, service mode), then `libObj.so` offline.
 
 ## Rules
 
