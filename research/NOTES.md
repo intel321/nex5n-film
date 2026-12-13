@@ -7,8 +7,9 @@ counter and a viewfinder HUD on the NEX-5N itself, as M-Film does on a Canon wit
 owner's camera (firmware 1.00) read through the updater shell, with a full NAND backup, and the live
 system read through service mode. The screen is drawn from userspace (`im.elf`: `/dev/mem`,
 `/dev/uio0`), not through Linux framebuffer devices. The OSD plane is found and decoded: 640 × 480
-RGBA4444 at physical `0x859BF000`, double-buffered with `0x85929000`. Next, offline: how `im.elf`
-flips the buffers (`libObj.so`, `grm`). As far as the search went,
+RGBA4444 at physical `0x859BF000`, double-buffered with `0x85929000`. A frame is shown by a
+message to Sony's display component VDF (`libObj.so` `0x5a1d98`), not a register write. Next,
+offline: Ghidra on `libObj.so`. As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -192,6 +193,54 @@ OSD plane, through `/dev/mem`. To work out before writing anything:
 
 Do that offline: Ghidra on `libObj.so` and the `grm` libraries. Don't read the registers live: a
 read can have side effects.
+
+### Stage 2 groundwork: how a frame gets on screen (offline, 2026-12-13, firmware 1.00)
+
+Read from the NAND dump's `/usr` with the tools in `research/re/` (below).
+
+- **`share/grm/fbScreenMode.bin`** lists screen modes. Each has two layer records, and each record
+  holds 640 × 480, a stride of 640, a format code (2 or 1) and flags. These are the two buffers.
+- **`libObj.so` maps three register blocks itself**, in a function at `0x5aed00`: it opens
+  `/dev/mem` (`O_RDWR|O_SYNC`) and maps `gpe_regbase` = `0xf5060000` (4 KB, the 2D graphics engine,
+  also `uio0`), `htp_regbase` = `0xf5000000` (4 KB) and `aic_regbase` = `0xf3804000` (8 KB). The
+  small functions after it set GPE registers and spin on busy bits: **GPE draws into the planes.**
+- **Showing a plane is a message, not a register write.** `libObj.so` fills in a
+  `C_DataflowInfra_Entry_OsdImageSize` from `dataflowInfraFramework.so` (`SetData_Address`,
+  `SizeH/V`, `Target_OffsetH/V`, `Target_SizeH/V`). It sends it through Sony's dataflow framework,
+  over "OSD pins" (`PIN_OSD`, `PIN_INOUT`), to the display component `INFRA_VDF`. Related commands in
+  `libObj.so`: `ExecCommandSetOsdOnOff`, `SetOsdMix`, `SetOsdArea…`, `VdfSetOsdLayout` and
+  `WriteOsdDataMemHandle`.
+- **The function at `0x5a1d98`** builds that message from (address, width, height, offset x/y, target
+  width/height). It is called only from `0x5a24d0`, which passes its own arguments on. The chain
+  above that goes through C++ virtual calls, so plain call scans stop there: it needs Ghidra.
+- **How imports are called:** PLT entries are 16 bytes (Thumb `bx pc; nop`, then three ARM
+  instructions). Thumb code reaches them through a table of ARM `b` veneers. For example,
+  `blx 0x5a4488` → `b 0xe7cfc` = `SetData_Address@plt`.
+
+**Stage 2 options, from here:**
+1. **Draw into the shown plane between `im.elf`'s redraws.** This is the simplest: our own small
+   program, through `/dev/mem`. But `im.elf` overwrites it whenever it redraws, and we must know
+   which buffer is shown.
+2. **Send our own OSD messages to VDF**, perhaps into a spare OSD area with `SetOsdArea…`/`SetOsdMix`.
+   This is clean but needs Sony's dataflow/uipc protocol from outside `im.elf`.
+3. **Run inside `im.elf`:** restart it from the service shell with our library preloaded (RAM only;
+   a power cycle undoes it), and hook `0x5a1d98` to blend our layer into each frame just before it's
+   shown. This gives the most control. Restarting the camera program is a risk to weigh with the
+   owner first.
+
+**Next (offline):** Ghidra headless in Docker on `libObj.so`. Find who supplies the address to
+`0x5a24d0` (the buffer flip), how `SetOsdArea`/`SetOsdMix` are used (a spare layer?), and how
+`im.elf` is started (init scripts on nflasha3's `initrd.img`), for option 3.
+
+**Tools (`research/re/`, run in Docker):** `docker build -t nex5n-re:1 research/re` builds an image
+with binutils for ARM, pyelftools and capstone. Then:
+- `xref.py <elf> <hex>…`: code that loads a constant from a literal pool;
+- `dis.py <elf> <start> <end>`: Thumb disassembly, labelled with literals, strings and PLT names;
+- `callers.py <elf> <name part>`: calls to an import, through PLT stubs and veneers;
+- `bl_to.py <elf> <hex>…`: direct calls to an address.
+
+Mount the libraries read-only, e.g.
+`docker run --rm -v "<dump>\nflasha8_unpacked_unpacked\lib:/lib_cam:ro" -v "%CD%\research\re:/re:ro" nex5n-re:1 python -I /re/dis.py /lib_cam/libObj.so 5a1d98 5a1e40`.
 
 ## Rules
 

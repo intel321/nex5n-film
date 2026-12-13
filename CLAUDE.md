@@ -80,9 +80,12 @@ until the owner removes it in Device Manager. Key result: the camera program `im
 userspace (`/dev/mem`, `/dev/uio0`), and keys and touch come over uipc; there are no Linux fb or
 input devices. Memory is tight (Linux has 80 MB, 0.7 MB free). **The screen's OSD plane is
 found:** 640 × 480 RGBA4444 at physical `0x859BF000`, with a second buffer at `0x85929000`. It was
-read with `stage1_live.py --dd` and decoded with `research/od_to_bin.py`. Next, offline: Ghidra on
-`libObj.so` and `grm`, for how `im.elf` flips the buffers. If a session leaves the camera in
-service mode, `stage1_live.py --leave` brings it back.
+read with `stage1_live.py --dd` and decoded with `research/od_to_bin.py`. Offline (`research/re/`,
+Docker): `im.elf` draws with the GPE 2D engine, and shows a frame by sending an `OsdImageSize`
+message (the address) to Sony's display component VDF; the message is built at `libObj.so`
+`0x5a1d98`. Three stage 2 options are listed in NOTES. Next: Ghidra headless on `libObj.so`, for
+who supplies that address. If a session leaves the camera in service mode,
+`stage1_live.py --leave` brings it back.
 
 ## Rules
 
