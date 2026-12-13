@@ -1,0 +1,14 @@
+# Sony's firmware: not ours to share
+research/firmware/
+research/tools/
+# photos: test samples, RAWs and prints
+samples/
+*.ARW
+*.arw
+*.MFR
+out/
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
