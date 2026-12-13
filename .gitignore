@@ -1,6 +1,8 @@
 # Sony's firmware: not ours to share
 research/firmware/
 research/tools/
+# camera dumps: Sony's code, the serial number, the owner's settings
+research/camera/
 # photos: test samples, RAWs and prints
 samples/
 *.ARW

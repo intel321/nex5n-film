@@ -61,17 +61,21 @@ as a roll.
 
 **Next:**
 
-1. With a real SD card in the reader: check that the launcher finds it. If Docker can't see a card
-   inserted after it started, check that the robocopy fallback works. Waits on the owner putting a
-   card in.
+1. A real card, tested 2026-12-13 (the camera on USB as `D:`): Docker Desktop **can't** mount a
+   drive that appeared after it started (`bind source path does not exist`). The launcher now
+   falls back to copying the ARWs to its cache when `docker run` fails, as well as when `/card` is
+   empty, and that works. Still to do: develop a real roll. The owner's card held JPEGs only
+   (340), so the camera needs RAW + JPEG first (`docs/CAMERA-SETUP.md`).
 2. Ideas, not promised: a QR code on each roll card so the darkroom picks a roll's film from its
    first frame; an "unload roll" tidy-up that archives developed RAWs.
 
 ## Track 2, on-camera research
 
 Follow `research/NOTES.md`: stages 0–4 by risk, rules and a session log. Stage 0's inventory is
-done. Next is stage 1, a read-only look at the live camera, with the owner's OK and the camera on
-USB. Meanwhile, disassemble the initrd's `/sbin/init` offline.
+done. Stage 1 (the owner said go on 2026-12-13) is `research/stage1.py`: read-only, through the
+updater shell, Windows' own drivers. Its first run stopped at Sony's "Low battery" check; run it
+again with a fully charged battery. The camera has firmware 1.00. Meanwhile, disassemble the
+initrd's `/sbin/init` offline.
 
 ## Rules
 

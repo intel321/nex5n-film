@@ -93,7 +93,7 @@ function ConvertTo-DockerPath([string]$path) {
     return $p
 }
 
-function Start-Container([string]$cardDir) {
+function Start-Container([string]$cardDir, [switch]$Quiet) {
     & docker rm -f $Name 2>$null | Out-Null
     $dockerArgs = @('run', '--rm', '-d', '--name', $Name,
                     '-p', "127.0.0.1:${Port}:8765",
@@ -102,7 +102,8 @@ function Start-Container([string]$cardDir) {
         $dockerArgs += @('--mount', ('type=bind,source={0},target=/card,readonly' -f (ConvertTo-DockerPath $cardDir)))
     }
     $dockerArgs += $Image
-    & docker @dockerArgs | Out-Null
+    # -Quiet: a first try that may fail on the card; the caller then falls back to a copy
+    if ($Quiet) { & docker @dockerArgs 2>$null | Out-Null } else { & docker @dockerArgs | Out-Null }
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -145,12 +146,16 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 if (-not $Card) { $Card = Find-Card }
 if ($Card -and -not (Test-Path -LiteralPath $Card)) { Fail "No such card or folder: $Card" }
 
-if (-not (Start-Container $Card)) { Fail 'The darkroom did not start: see the messages above.' }
-if ($Card -and -not (Test-CardInContainer)) {
-    Write-Host 'Docker cannot see the card directly.'
+# Docker Desktop can't mount a drive that appeared after it started: then 'docker run' fails
+# ("bind source path does not exist"), or the container starts with an empty /card. Either way,
+# copy the card's RAW files to a cache folder and mount that.
+$started = Start-Container $Card -Quiet:([bool]$Card)
+if ($Card -and (-not $started -or -not (Test-CardInContainer))) {
+    Write-Host 'Docker cannot see the card directly (normal for a card put in after Docker started).'
     $Card = Copy-CardToCache $Card
-    if (-not (Start-Container $Card)) { Fail 'The darkroom did not start: see the messages above.' }
+    $started = Start-Container $Card
 }
+if (-not $started) { Fail 'The darkroom did not start: see the messages above.' }
 
 # wait for the page, then open it
 $url = "http://127.0.0.1:$Port/"

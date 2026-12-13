@@ -113,6 +113,14 @@ graphics driver, `share/grm`); which `/dev/input/event*` is which key. Stage 1's
   mode classifier, so it's pending.
 - **2026-12-13:** the owner allowed the unpack. Unpacked 1.02 offline in Docker; stage 0 inventory
   above. No camera work.
+- **2026-12-13, stage 1 (owner's OK):** Sony-PMCA-RE at `a82f5ba`, run from source in a venv
+  (`research/tools/.venv`), Windows' own drivers only (`-d native`: no libusb, no Zadig).
+  `pmca-console info -d native`: **NEX-5N, firmware 1.00** (not 1.02, the version unpacked here).
+  `research/stage1.py` (read-only: properties, a shell batch, boot loader, boot ROM, Backup.bin, the
+  whole NAND) stopped at Sony's own pre-check, before any mode switch: **"Firmware update error:
+  Low battery"**. The camera stayed in mass storage mode, nothing changed. The updater wants a
+  nearly full battery, and the 5N doesn't charge over USB: charge it in the BC-TRW, then run
+  `stage1.py` again.
 
 ## Sources
 
