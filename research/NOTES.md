@@ -3,7 +3,9 @@
 **Goal:** the film shelf, roll loading (the camera sets ISO, white balance and style), a frame
 counter and a viewfinder HUD on the NEX-5N itself, as M-Film does on a Canon with Magic Lantern.
 
-**Status (2026-12-13):** firmware 1.02 unpacked and inventoried (stage 0). No camera work yet. As far as the search went,
+**Status (2026-12-13):** stages 0 and 1 done. Firmware 1.02 unpacked and inventoried. The
+owner's camera (firmware 1.00) read through the updater shell, with a full NAND backup. Next is
+the live system through serviceshell. As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -97,6 +99,40 @@ Paths below are under `research/firmware/unpacked/firmware.tar_unpacked/0700_par
 graphics driver, `share/grm`); which `/dev/input/event*` is which key. Stage 1's `ls /dev` and
 `cat /proc/bus/input/devices` answer both in minutes, faster than reading the binaries.
 
+### Stage 1 findings (2026-12-13, the owner's camera, firmware 1.00)
+
+Read through the updater shell by `research/stage1.py`; the dumps are in `research/camera/2026-12-13/`
+(git-ignored: they hold the serial number and Sony's code).
+
+- **A full backup exists.** `nflasha.bin`, the whole NAND, 134,086,656 bytes, sha256
+  `b9385c41f62de71f61bf686073665deb62b66b0498d81f268262bea266e51e71`. fwtool unpacks it: partitions
+  1 (updater), 2 (`/setting`), 3 (kernel, initrd, `av-cam.bin`), 4, 5 (warm-boot image), 7, 8
+  (`/usr`). Also `Backup.bin` (settings and calibration, 499,055 bytes), `boot1.bin` (boot
+  loader), `bootrom.bin`.
+- **Installed firmware:** 1.00, kernel built 16 Jul 2011, initrd `31223_03.2011071602`. Its `/usr`
+  has the same 328 files as 1.02's, so the stage 0 inventory holds.
+- **The updater shell runs Sony's updater, not the camera's system.** It is its own Linux (kernel
+  #8, 15 Jun 2011, BusyBox 1.13.4 ash) from nflasha1, 39 MB of RAM visible, with only `/setting`
+  mounted. So its `/dev` and `/proc` describe the updater. Its root filesystem has static nodes
+  `/dev/fb0`, `/dev/fb1` and `/dev/input/event0–2`, but no framebuffer or input driver is loaded
+  there (no `/proc/fb`, no `/sys/class/graphics`, `/sys/class/input` empty).
+- **The camera's own kernel (1.00) has no framebuffer driver** (no fb strings at all) and no
+  keypad or touch driver: only the evdev core. No program in `/usr` or the initrd opens
+  `/dev/fb*` or `/dev/input/*`. **So Sony's UI does not draw or read keys through standard Linux.**
+  The likely path: the UI libraries (`libObj.so`, `viewUnified*.so`, `share/grm`) talk to
+  `av-cam.bin` (5.5 MB, probably the real-time system that runs the display, the sensor and the
+  buttons) through Sony's devices, `/dev/uipc` and `/dev/stream` (major 249), provided by the
+  `unidrv1`/`unidrv2` modules. Stage 2 has to use Sony's own drawing calls, not a framebuffer.
+- **Hardware:** 3 ARMv6 cores ("ARMv6-compatible processor rev 5", CPU part 0xb02 = ARM11
+  MPCore), 512 MB RAM (`mem=512M@0x80000000`, with 448 MB reserved at 0x84000000, likely for
+  `av-cam.bin` and image buffers), console on `ttyAM0` at 115200 (`console=ttyAM0,115200n8`).
+
+**Next:** the live system. The updater shell can't see it, but Sony-PMCA-RE's **serviceshell**
+runs commands on the running camera software. It needs the libusb-win32 driver put in with Zadig
+(the owner's OK: a system change). There: `ps` (the UI process), `ls -l /proc/<pid>/fd` (which
+devices the UI holds open), `cat /proc/devices`, `/proc/bus/input/devices`. Offline meanwhile:
+the imports of `libObj.so` and the `grm` libraries, to find the drawing calls.
+
 ## Rules
 
 - Stages 1–4 only with the owner's OK, given for that session. Stage 3 also needs stage 2 working,
@@ -121,6 +157,14 @@ graphics driver, `share/grm`); which `/dev/input/event*` is which key. Stage 1's
   Low battery"**. The camera stayed in mass storage mode, nothing changed. The updater wants a
   nearly full battery, and the 5N doesn't charge over USB: charge it in the BC-TRW, then run
   `stage1.py` again.
+- **2026-12-13, stage 1 done:** at 100% battery the check passed. The camera showed Sony's
+  **"Resets camera"** prompt: it wants the **centre button of the control wheel** (the touchscreen's
+  OK does nothing), and pmca's 30 s wait ran out first, so `stage1.py` now waits 3 minutes and has
+  `--wait` for a prompt already showing. Right after the camera came back in update mode (USB
+  `054C:03E2`), the first command failed ("A device attached to the system is not functioning"):
+  Windows was still setting up the drive. The script now waits 3 s and retries. Then everything
+  read in about a minute (the NAND at ~2.3 MB/s), the shell exited, and the camera restarted
+  normally (`054C:0579`). Findings above.
 
 ## Sources
 

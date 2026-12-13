@@ -14,8 +14,10 @@ It never calls PUSH, tweak, or any bk write or sync. Output goes to research/cam
 which is git-ignored: it holds the camera's serial number and Sony's code.
 
 Needs: Sony-PMCA-RE cloned to research/tools/Sony-PMCA-RE, a venv with its requirements,
-the camera on USB in mass storage mode, and a charged genuine battery. On the camera, confirm the
-firmware-update prompt when it appears.
+the camera on USB in mass storage mode, and a fully charged battery (the updater refuses a low one).
+When the camera shows Sony's "Resets camera" prompt, press the centre button of the control wheel
+(the physical button: the touchscreen's OK does nothing). The screen goes dark and the camera
+restarts in update mode. Add --wait when the prompt is already showing from an earlier run.
 
     research\\tools\\.venv\\Scripts\\python.exe -u research\\stage1.py
 """
@@ -34,11 +36,14 @@ PMCA = os.path.join(HERE, "tools", "Sony-PMCA-RE")
 sys.path.insert(0, PMCA)
 os.chdir(PMCA)          # pmca finds updatershell/fdat relative to its own folder
 
-from pmca.commands.usb import updaterShellCommand          # noqa: E402
+from pmca.commands.usb import importDriver, listDevices, updaterShellCommand   # noqa: E402
 from pmca.platform.backend.usb import UsbPlatformBackend   # noqa: E402
 from pmca.platform.properties import PropertyInterface     # noqa: E402
+from pmca.usb.sony import SonyUpdaterDevice                # noqa: E402
 
 OUT = os.path.join(HERE, "camera", datetime.date.today().isoformat())
+WAIT = 180      # seconds to wait for the camera to reach update mode (pmca itself waits 30)
+ran = {"session": False}
 
 SHELL_SCRIPT = r"""
 for c in 'uname -a' 'cat /proc/version' 'cat /proc/cmdline' 'cat /proc/cpuinfo' 'cat /proc/meminfo' \
@@ -104,7 +109,23 @@ class Progress(io.RawIOBase):
         return len(b)
 
 
+def wait_for_updater(seconds):
+    """True once exactly one camera is connected in update mode (USB product 033a/03e2)."""
+    end = time.time() + seconds
+    with importDriver("native") as driver:
+        while time.time() < end:
+            try:
+                devices = list(listDevices(driver, True))
+                if len(devices) == 1 and isinstance(devices[0], SonyUpdaterDevice):
+                    return True
+            except Exception:
+                pass
+            time.sleep(1)
+    return False
+
+
 def session(device):
+    ran["session"] = True
     log("updater shell is running on the camera")
     backend = UsbPlatformBackend(device)
     backend.start()
@@ -140,5 +161,28 @@ def session(device):
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     log(f"output: {OUT}")
-    updaterShellCommand(model="NEX-5N", driverName="native", complete=session)
-    log("finished")
+    # --wait: the camera already shows Sony's "Resets camera" prompt from an earlier run, so don't
+    # ask it to switch again; just wait for it to arrive in update mode.
+    if "--wait" not in sys.argv:
+        updaterShellCommand(model="NEX-5N", driverName="native", complete=session)
+    if not ran["session"]:
+        # pmca gave up after 30 s; the camera may still be waiting for its prompt to be confirmed.
+        # Only once it is in update mode is the shell sent: never a second mode switch.
+        log(f"still waiting, up to {WAIT} s, for the camera to enter update mode: confirm on its screen")
+        if wait_for_updater(WAIT):
+            log("camera is in update mode")
+            # Right after the camera reappears, Windows may still be setting up the drive, and the
+            # first command fails ("A device attached to the system is not functioning"). Retry
+            # while the shell hasn't started: nothing has reached the camera by then.
+            for attempt in range(1, 6):
+                time.sleep(3)
+                try:
+                    updaterShellCommand(model="NEX-5N", driverName="native", complete=session)
+                    break
+                except Exception as e:
+                    if ran["session"]:
+                        raise
+                    log(f"attempt {attempt} failed before the shell started: {e}")
+        else:
+            log("the camera did not enter update mode")
+    log("finished" if ran["session"] else "finished without reaching the camera's shell")

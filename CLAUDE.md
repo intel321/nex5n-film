@@ -72,10 +72,11 @@ as a roll.
 ## Track 2, on-camera research
 
 Follow `research/NOTES.md`: stages 0–4 by risk, rules and a session log. Stage 0's inventory is
-done. Stage 1 (the owner said go on 2026-12-13) is `research/stage1.py`: read-only, through the
-updater shell, Windows' own drivers. Its first run stopped at Sony's "Low battery" check; run it
-again with a fully charged battery. The camera has firmware 1.00. Meanwhile, disassemble the
-initrd's `/sbin/init` offline.
+done. Stage 1 is done (2026-12-13): `research/stage1.py` read the camera (firmware 1.00) through
+the updater shell and saved a full NAND backup to `research/camera/` (git-ignored). Key result:
+Sony's UI doesn't draw or read keys through Linux framebuffer or input devices. Next is the live
+system through serviceshell (needs Zadig: ask the owner first), and offline, the drawing calls in
+`libObj.so` and `share/grm`.
 
 ## Rules
 
