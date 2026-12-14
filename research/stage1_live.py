@@ -18,6 +18,7 @@ research/camera/<date>/live.txt (git-ignored).
     --check   read-only answers for the launch plan (argv, environment,
               process tree, tmpfs, applets, /setting, device nodes)    -> live-N.txt
     --install     WRITES the hook to /setting (owner's OK each time)    -> live-N.txt
+                  (+ --probe: also the once-per-shot probe, research/hook/probe)
     --uninstall   WRITES: removes dmode, env.txt and the hook           -> live-N.txt
     --drop        WRITES: drops the warm-boot snapshot, then holds the
                   session open until the battery is pulled (cold boot)  -> live-N.txt
@@ -149,9 +150,15 @@ CHECK_COMMANDS = [
 # real program (/bin/busybox) and the hook prints its load line; copy to /setting and md5 again;
 # env.txt; the one-shot arm file; dmode ("3", the normal mode) LAST, since only dmode makes init
 # read env.txt. Nothing else is touched. --uninstall removes dmode first, then the rest.
-HOOK_LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "build", "hook",
-                        "libnex5nhook.stripped.so")
-HOOK_ENV = "LD_PRELOAD=/setting/nex5n.so NEX5N_ARM=/setting/nex5n.arm NEX5N_LOG=/tmp/nex5n.log"
+BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "build")
+HOOK_LIB = os.path.join(BUILD, "hook", "libnex5nhook.stripped.so")
+PROBE_LIB = os.path.join(BUILD, "probe", "libnex5nprobe.stripped.so")
+# --probe adds the once-per-shot probe (research/hook/probe); init splits env.txt on whitespace, so
+# the two libraries are joined with ':' (Sony's NetBSD loader takes ':' or ' ', checked under qemu)
+WITH_PROBE = "--probe" in sys.argv
+HOOK_FILES = [(HOOK_LIB, "nex5n", "nex5n. load")] + ([(PROBE_LIB, "nex5p", "shot. load")] if WITH_PROBE else [])
+HOOK_ENV = ("LD_PRELOAD=" + ":".join(f"/setting/{name}.so" for _, name, _ in HOOK_FILES) +
+            " NEX5N_ARM=/setting/nex5n.arm NEX5N_LOG=/tmp/nex5n.log" + (" NEX5N_PROBE_MAX=20" if WITH_PROBE else ""))
 SAFE = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 
 
@@ -173,35 +180,51 @@ def echo_script(data, width=900):
 def install_commands():
     import gzip
     import hashlib
-    data = open(HOOK_LIB, "rb").read()
-    md5 = hashlib.md5(data).hexdigest()
-    gz = gzip.compress(data, 9, mtime=0)
-    body = echo_script(gz)
-    log(f"install: {os.path.basename(HOOK_LIB)}, {len(data):,} bytes, md5 {md5}; "
-        f"gzip {len(gz):,} bytes, sent as {sum(map(len, body)):,} characters in {len(body)} lines")
-    m = lambda f: f'[ "$(busybox md5sum {f} | busybox cut -c1-32)" = "{md5}" ]'
-    return [
-        "echo '### START'",
-        # the console echoes and redraws every typed character, which made the 2026-12-13 send
-        # crawl: switch echo off, and let cat take the decoder script without line editing
-        "rm -f /tmp/nex5n.so.part /tmp/nex5n.gz /tmp/nex5n.sh; cd /tmp; echo '### sending'; stty -echo; cat > /tmp/nex5n.sh",
-        *body,
-        "\x04",                                            # Ctrl-D at a line start: cat ends
-        "stty echo; echo '### decoding'; sh /tmp/nex5n.sh > /tmp/nex5n.gz; ls -l /tmp/nex5n.sh /tmp/nex5n.gz; "
-        "busybox gunzip -c /tmp/nex5n.gz > /tmp/nex5n.so.part; rm -f /tmp/nex5n.sh /tmp/nex5n.gz",
-        "echo '### checks and install'; ls -l /tmp/nex5n.so.part; busybox md5sum /tmp/nex5n.so.part",
-        f"{m('/tmp/nex5n.so.part')} && echo STEP-MD5-OK && "
-        "LD_PRELOAD=/tmp/nex5n.so.part NEX5N_LOG=- /bin/busybox true 2>&1 | busybox grep 'nex5n. load' && echo STEP-LOAD-OK && "
+    cmds = ["echo '### START'", "cd /tmp"]
+    guards, copies = [], []
+    for path, name, marker in HOOK_FILES:
+        data = open(path, "rb").read()
+        md5 = hashlib.md5(data).hexdigest()
+        gz = gzip.compress(data, 9, mtime=0)
+        body = echo_script(gz)
+        log(f"install: {os.path.basename(path)} -> /setting/{name}.so, {len(data):,} bytes, md5 {md5}; "
+            f"gzip {len(gz):,} bytes, sent as {sum(map(len, body)):,} characters in {len(body)} lines")
+        part = f"/tmp/{name}.part"
+        m = lambda f, md5=md5: f'[ "$(busybox md5sum {f} | busybox cut -c1-32)" = "{md5}" ]'
+        # gzip plus cat (no shell line editing) keeps the send to ~20 s; the camera has no stty,
+        # so echo stays on. The decoder lines are under 1,000 characters (see below).
+        cmds += [
+            f"rm -f {part} /tmp/{name}.gz /tmp/{name}.sh; echo '### sending {name}'; cat > /tmp/{name}.sh",
+            *body,
+            "\x04",                                        # Ctrl-D at a line start: cat ends
+            f"sh /tmp/{name}.sh > /tmp/{name}.gz; busybox gunzip -c /tmp/{name}.gz > {part}; "
+            f"rm -f /tmp/{name}.sh /tmp/{name}.gz; ls -l {part}; busybox md5sum {part}",
+        ]
+        guards.append(f"{m(part)} && echo STEP-MD5-OK-{name} && "
+                      f"LD_PRELOAD={part} NEX5N_LOG=- /bin/busybox true 2>&1 | busybox grep '{marker}' && echo STEP-LOAD-OK-{name}")
         # a running im.elf may have the old library mapped: copy beside it and rename over it, so
         # the old file lives on for that process (overwriting in place would change its code)
-        f"busybox cp /tmp/nex5n.so.part /setting/nex5n.new && busybox mv /setting/nex5n.new /setting/nex5n.so && "
-        f"{m('/setting/nex5n.so')} && echo STEP-COPY-OK && "
+        copies.append(f"busybox cp {part} /setting/{name}.new && busybox mv /setting/{name}.new /setting/{name}.so && "
+                      f"{m(f'/setting/{name}.so')} && echo STEP-COPY-OK-{name}")
+    # Lines stay well under 1,000 characters: the console cut a 1,221-character line (2026-12-13),
+    # so a Ctrl-D landed mid-line and cat never ended. Each step is its own short line, guarded by
+    # a marker file the step before leaves.
+    cmds.append("echo '### checks and install'; rm -f /tmp/nex5n.ok*")
+    steps = guards + copies + [
         f"echo '{HOOK_ENV}' > /setting/env.txt && echo -n 1 > /setting/nex5n.arm && "
-        "echo -n 3 > /setting/mode/dmode && echo STEP-INSTALL-OK || echo STEP-INSTALL-FAILED",
-        "rm -f /tmp/nex5n.so.part; ls -l /setting/nex5n.so /setting/nex5n.arm /setting/env.txt /setting/mode; "
+        "echo -n 3 > /setting/mode/dmode && echo STEP-INSTALL-OK"]
+    for i, step in enumerate(steps):
+        need = f"[ -e /tmp/nex5n.ok{i - 1} ] && " if i else ""
+        line = f"{need}{step} && touch /tmp/nex5n.ok{i} || echo STEP-FAILED-{i}"
+        assert len(line) < 700, len(line)
+        cmds.append(line)
+    cmds += [
+        "rm -f /tmp/nex5n.ok* " + " ".join(f"/tmp/{name}.part" for _, name, _ in HOOK_FILES) + "; "
+        "ls -l /setting/nex5n.so /setting/nex5p.so /setting/nex5n.arm /setting/env.txt /setting/mode; "
         "cat /setting/env.txt; busybox od -c /setting/mode/dmode",
         "echo '### END'",
     ]
+    return cmds
 
 
 # --drop (owner's OK, 2026-12-13): a battery pull resumed a RAM snapshot taken at the start of an
@@ -230,7 +253,7 @@ UNINSTALL_COMMANDS = [
     "echo '### START'",
     # the shell itself inherits LD_PRELOAD when the hook is active: without the library every
     # later program would fail to start (a missing LD_PRELOAD file is fatal), so drop it first
-    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so; "
+    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so /setting/nex5p.so; "
     "ls -la /setting /setting/mode; echo STEP-UNINSTALL-DONE",
     "echo '### END'",
 ]
