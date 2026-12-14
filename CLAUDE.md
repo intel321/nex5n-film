@@ -117,8 +117,8 @@ three things:
 Not done: ISO and white balance stay manual (`presets/PRESETS.md`), and the darkroom doesn't know
 which film a roll was.
 
-`stage1_live.py` modes. All but `--check`, `--status` and `--keys` write to the camera, so they
-need the owner's OK each time:
+`stage1_live.py` modes. All but `--check`, `--status` and `--keys` write to the camera; in
+automode (see Rules) they run without asking:
 - `--install`: writes the hook and keeps the roll. `--probe` and `--keyprobe` add the research
   probes.
 - `--reboot`: drops the snapshot, then `reboot -f`. This is the only cold boot that works; a
@@ -144,9 +144,11 @@ device, tick "delete the driver"; or `pnputil /delete-driver`); service mode the
 ## Rules
 
 - Code lives here (`~/Documents/dev/nex5n-film`), never in the second-brain vault, never on OneDrive.
-- **Ask the owner first** before: anything that writes to the camera (backup properties, tweaks,
-  firmware); installing USB drivers (Zadig); system changes (WSL, Windows features); pushing this
-  repo anywhere.
+- **Ask the owner first** before: writing Sony's backup properties, tweaks or firmware; installing
+  USB drivers (Zadig); system changes (WSL, Windows features).
+- **Automode (owner, 2026-12-13):** commit and push to origin after each piece of work without
+  asking. Routine camera steps with our own hook run without asking: `--install`, `--reboot`,
+  `--roll` and the read-only modes. Ask only when the owner has to press buttons or plug in.
 - Never commit firmware, RAW files or prints (`.gitignore` covers them).
 - GPL-2.0, as M-Film and the Sony port are: `docker_main.py` imports their server.
 - The owner prefers short over wordy.
