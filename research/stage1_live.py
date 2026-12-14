@@ -19,6 +19,8 @@ research/camera/<date>/live.txt (git-ignored).
               process tree, tmpfs, applets, /setting, device nodes)    -> live-N.txt
     --install     WRITES the hook to /setting (owner's OK each time)    -> live-N.txt
     --uninstall   WRITES: removes dmode, env.txt and the hook           -> live-N.txt
+    --drop        WRITES: drops the warm-boot snapshot, then holds the
+                  session open until the battery is pulled (cold boot)  -> live-N.txt
     --dd      the two screen planes, as hex, with the camera's dd and od -> live-N.txt;
               turn back into bytes with research/od_to_bin.py
     --screen  the planes through service mode's memory read (fails on this camera)
@@ -129,6 +131,7 @@ CHECK_COMMANDS = [
     "echo '### device nodes: boot, warm image, watchdog'; ls -l /dev | busybox grep -i -E 'boot|wbi|warm|snap|wdt|watchdog'; cat /proc/misc",
     "echo '### /proc and /sys'; ls /proc | busybox grep -v -E '^[0-9]+$'; ls /sys /sys/power /sys/module 2>&1; cat /sys/power/state 2>&1",
     "echo '### memory'; cat /proc/meminfo | busybox head -n 6",
+    "echo '### kernel log: snapshot, start'; dmesg | busybox grep -i -E 'wbi|warm|resume|Linux version|nex5n' | busybox tail -n 12",
     "echo '### uptime, boot profile'; cat /proc/uptime; cat /proc/snsc_boot_time 2>&1 | busybox tail -n 25",
     "echo '### echo escapes (the install sends files this way)'; echo -n -e 'A\\0101\\0000\\0377\\0047Z' | busybox od -c",
     "echo '### nex5n hook'; ls -l /setting/env.txt /setting/nex5n.so /setting/nex5n.arm /setting/mode 2>&1; "
@@ -189,7 +192,10 @@ def install_commands():
         "echo '### checks and install'; ls -l /tmp/nex5n.so.part; busybox md5sum /tmp/nex5n.so.part",
         f"{m('/tmp/nex5n.so.part')} && echo STEP-MD5-OK && "
         "LD_PRELOAD=/tmp/nex5n.so.part NEX5N_LOG=- /bin/busybox true 2>&1 | busybox grep 'nex5n. load' && echo STEP-LOAD-OK && "
-        f"busybox cp /tmp/nex5n.so.part /setting/nex5n.so && {m('/setting/nex5n.so')} && echo STEP-COPY-OK && "
+        # a running im.elf may have the old library mapped: copy beside it and rename over it, so
+        # the old file lives on for that process (overwriting in place would change its code)
+        f"busybox cp /tmp/nex5n.so.part /setting/nex5n.new && busybox mv /setting/nex5n.new /setting/nex5n.so && "
+        f"{m('/setting/nex5n.so')} && echo STEP-COPY-OK && "
         f"echo '{HOOK_ENV}' > /setting/env.txt && echo -n 1 > /setting/nex5n.arm && "
         "echo -n 3 > /setting/mode/dmode && echo STEP-INSTALL-OK || echo STEP-INSTALL-FAILED",
         "rm -f /tmp/nex5n.so.part; ls -l /setting/nex5n.so /setting/nex5n.arm /setting/env.txt /setting/mode; "
@@ -197,6 +203,28 @@ def install_commands():
         "echo '### END'",
     ]
 
+
+# --drop (owner's OK, 2026-12-13): a battery pull resumed a RAM snapshot taken at the start of an
+# earlier service session, so env.txt never ran. `echo 1 > /sys/power/image_drop` calls the
+# kernel's wbi_drop() (its store handler accepts only "1"; disassembled from the 1.02 kernel), which
+# invalidates the snapshot's header as Sony's updater does after a flash: the next boot is cold.
+# The session then stays open (nothing can make a new snapshot in between) until the battery is
+# pulled, which ends it.
+DROP_COMMANDS = [
+    "echo '### START'",
+    "echo '### before'; cat /proc/uptime; dmesg | busybox grep -i -E 'wbi|warm' | busybox tail -n 4; "
+    "ls -l /setting/nex5n.arm /setting/env.txt /setting/mode/dmode",
+    "echo '### drop'; echo 1 > /sys/power/image_drop && echo STEP-DROP-OK || echo STEP-DROP-FAILED; "
+    "dmesg | busybox tail -n 4",
+    "echo '### HOLD''ING: pull the battery now'",
+]
+
+# --reboot (owner's OK for the cold-boot step, 2026-12-13): the drop plus a battery pull still
+# resumed the same snapshot (kernel time 8589 s both times), so the drop seems to need a software
+# restart to count. Drops, syncs and restarts the kernel (busybox reboot -f); the session ends.
+REBOOT_COMMANDS = DROP_COMMANDS[:3] + [
+    "echo '### restarting'; sync; sleep 1; reboot -f",
+]
 
 UNINSTALL_COMMANDS = [
     "echo '### START'",
@@ -300,6 +328,14 @@ def session(camera):
             cmds = install_commands()
         elif "--uninstall" in sys.argv:
             cmds = UNINSTALL_COMMANDS
+        elif "--reboot" in sys.argv:
+            run_terminal(backend, REBOOT_COMMANDS, path, timeout=60, end=b"### NO END")
+            log(f"saved {os.path.basename(path)} (the camera restarted)")
+            return
+        elif "--drop" in sys.argv:
+            run_terminal(backend, DROP_COMMANDS, path, timeout=900, end=b"### NO END")
+            log(f"saved {os.path.basename(path)} (the session ended: battery pulled, or 15 min passed)")
+            return
         else:
             cmds = MAPS_COMMANDS if "--maps" in sys.argv else CHECK_COMMANDS if "--check" in sys.argv else COMMANDS
         data = run_terminal(backend, cmds, path, timeout=600)

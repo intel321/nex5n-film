@@ -99,6 +99,43 @@ touch /r/tmp/nex5n.arm
 $Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ARM=/tmp/nex5n.arm -E NEX5N_LOG=- /tmp/t/t_grm on /tmp/frame_arm.raw 2>&1 | grep -E 'load|checks'
 [ ! -e /r/tmp/nex5n.arm ]; expect 0 $? "armed once, arm file consumed"
 
+step "1i. mock, lock busy (-8, as on the camera): the overlay goes into the plane through 'memory'"
+# a sparse file stands in for /dev/mem; the mock reports the real plane address 0x859bf000
+rm -f /r/tmp/mem; truncate -s $((0x86000000)) /r/tmp/mem
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_MEM=/tmp/mem -E NEX5N_LOG=- /tmp/t/t_grm on /tmp/frame_busy.raw 2>&1 \
+  | grep -E 'frame #|exit|checks'
+expect 0 $? "busy lock: t_grm checks (mock buffer untouched, no unlock)"
+python3 - /r/tmp/mem /r/tmp/frame_on.raw <<'PY'
+import sys
+m = open(sys.argv[1], 'rb'); m.seek(0x859bf000); plane = m.read(640 * 480 * 2)
+ref = open(sys.argv[2], 'rb').read()
+m.seek(0x85929000); other = m.read(640 * 480 * 2)
+px = [plane[i:i + 2] for i in range(0, len(plane), 2)]
+written = [i for i, p in enumerate(px) if p != b'\0\0']
+bad = [i for i in written if ref[2 * i:2 * i + 2] != px[i]]
+print(f"plane 0x859bf000: {len(written)} pixels written, {len(bad)} differ from a locked draw; "
+      f"other plane untouched: {other.count(0) == len(other)}; bytes outside the planes: checked below")
+sys.exit(0 if written and not bad and other.count(0) == len(other) else 1)
+PY
+expect 0 $? "busy lock: overlay written at the plane's offset, same pixels as a locked draw"
+python3 - /r/tmp/mem <<'PY'
+import os, sys
+# nothing written outside 0x859bf000 + 0x96000: on a sparse file, any write elsewhere allocates blocks
+f = open(sys.argv[1], 'rb'); size = os.fstat(f.fileno()).st_size
+off, used = 0, 0
+SEEK_DATA, SEEK_HOLE = 3, 4
+while True:
+    try: off = os.lseek(f.fileno(), off, SEEK_DATA)
+    except OSError: break
+    end = os.lseek(f.fileno(), off, SEEK_HOLE)
+    print(f"  data at {off:#x}-{end:#x}")
+    if off < 0x859bf000 - 0x1000 or end > 0x859bf000 + 0x96000 + 0x1000: used += 1
+    off = end
+sys.exit(used)
+PY
+expect 0 $? "busy lock: nothing written outside the plane"
+rm -f /r/tmp/mem
+
 step "1h. a program without libObj (busybox): loads, stays silent with a log file"
 rm -f /r/tmp/nex5n-bb.log
 $Q $P -E NEX5N_LOG=/tmp/nex5n-bb.log /bin/busybox true; expect 0 $? "busybox runs with the hook"

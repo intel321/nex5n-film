@@ -21,6 +21,7 @@
  *   NEX5N_ARM       one-shot arming file: in im.elf the hook draws only if this file exists, and
  *                   deletes it at load. A boot that goes wrong is then followed by a cold boot
  *                   with the hook passive (forwarding only). Unset = always armed.
+ *   NEX5N_MEM       TEST ONLY: file standing in for /dev/mem (the direct path below)
  *   NEX5N_FRAME_RA  TEST ONLY: hex offset of the frame call's return address in libObj.so
  *                   (default 59edef). The mock libObj in test/ can't put its call site there.
  */
@@ -29,6 +30,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include "overlay.h"
 #include "sonylibc.h"
@@ -38,6 +40,18 @@
 #define FRAME_RA_OFF 0x59edefu  /* libObj 0x59edea: blx (4 bytes) from Thumb code, | 1 */
 #define FRAME_W 640
 #define FRAME_H 480
+
+/* The camera, 2026-12-13: at the frame call the bitmap is always already locked (try-lock -8, busy),
+ * so the overlay goes straight into the plane's memory through /dev/mem, the way im.elf maps these
+ * planes itself, uncached. Only the two OSD planes seen in the live dumps, only their 640 x 480 x 2
+ * bytes, and only when the real call just reported that address for a 640 x 480 format-1/7 bitmap
+ * with a 640-pixel stride. */
+#define PLANE_BYTES (FRAME_W * FRAME_H * 2)        /* 0x96000, whole pages */
+#define KERNEL_O_SYNC 010000                        /* 2.6.29 ARM: uncached /dev/mem mapping */
+static const uint32_t plane_phys[2] = { 0x85929000u, 0x859bf000u };
+static uint16_t *volatile plane_map[2];
+static int mem_fd = -1;
+static const char *mem_path = "/dev/mem";
 
 /* grm::Bitmap virtual slots, as offsets from the object's vptr (libObj's exported wrappers call
  * the same slots). */
@@ -66,10 +80,33 @@ static struct nex5n_overlay_state ov = { "PORTRA 400", 0, 36 };
 
 enum { SK_API, SK_FMT, SK_SIZE, SK_LOCK, SK_DRAW, SK_N };
 static const char *const sk_name[SK_N] = { "api", "fmt", "size", "lock", "draw" };
+static uint16_t *plane_for(uint32_t phys)
+{
+    int i;
+    void *p;
+    for (i = 0; i < 2 && phys != plane_phys[i]; i++)
+        ;
+    if (i == 2)
+        return 0;
+    if (plane_map[i])
+        return plane_map[i];
+    if (mem_fd < 0)
+        mem_fd = open(mem_path, O_RDWR | KERNEL_O_SYNC);
+    if (mem_fd < 0)
+        return 0;
+    /* libsonyc's mmap: 32-bit offset, passed to mmap2 as an unsigned page number */
+    p = mmap(0, PLANE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, mem_fd, (off_t)phys);
+    if (p == MAP_FAILED)
+        return 0;
+    plane_map[i] = p;
+    return p;
+}
+
 static struct {
     volatile unsigned calls;        /* all calls; plain ++ (approximate across threads) */
     volatile unsigned frames;       /* frame calls (atomic) */
     volatile unsigned drawn;
+    volatile unsigned direct;       /* of drawn: through /dev/mem, the lock being busy */
     volatile unsigned skip[SK_N];
     volatile unsigned emulated;     /* real function missing, did its job ourselves */
 } n;
@@ -142,6 +179,7 @@ static void put_counts(struct line *l)
     put_kv(l, " calls=", n.calls);
     put_kv(l, " frames=", n.frames);
     put_kv(l, " drawn=", n.drawn);
+    put_kv(l, " direct=", n.direct);
     for (i = 0; i < SK_N; i++) {
         put_s(l, " skip_");
         put_kv(l, sk_name[i], n.skip[i]);
@@ -210,6 +248,8 @@ __attribute__((constructor)) static void nex5n_init(void)
         log_path = 0;
     if ((v = getenv("NEX5N_FRAME_RA")) && *v)
         frame_off = parse_hex(v);
+    if ((v = getenv("NEX5N_MEM")) && *v)
+        mem_path = v;
     if ((v = getenv("NEX5N_FILM")) && *v) {
         int i;
         for (i = 0; v[i] && i < (int)sizeof film_buf - 1; i++) {
@@ -272,7 +312,7 @@ __attribute__((destructor)) static void nex5n_fini(void)
 
 /* ---- the frame ---- */
 
-static void on_frame(void *bmp)
+static void on_frame(void *bmp, uint32_t physv)
 {
     unsigned k = __sync_fetch_and_add(&n.frames, 1);
     lock_fn lock = real_lock;
@@ -298,6 +338,14 @@ static void on_frame(void *bmp)
         goto out;
     }
     rc = lock(bmp, 0, &bits);        /* try only: -8 busy; never -1 (worker thread) */
+    if (rc == -8 && rowpx == FRAME_W && (bits = plane_for(physv)) != 0) {
+        /* busy, as it always is on the camera at this call: draw into the plane directly */
+        if (nex5n_overlay_draw((uint16_t *)bits, rowpx, FRAME_W, FRAME_H, fmt, &ov) != 0)
+            why = SK_DRAW;
+        else
+            __sync_fetch_and_add(&n.direct, 1);
+        goto out;
+    }
     if (rc != 0 || !bits) {
         if (rc == 0)
             unlock(bmp);
@@ -329,6 +377,8 @@ out:
         }
         put_kv(&l, " rowpx=", rowpx);
         put_kv(&l, " lock=", rc);
+        put_s(&l, " phys=");
+        put_x(&l, physv);
         put_s(&l, " bits=");
         put_x(&l, (uintptr_t)bits);
         put_counts(&l);
@@ -369,6 +419,6 @@ EXPORT int GRM_bitmapGetPhysicalAddress(void *bmp, uint32_t *phys)
         log_line(&l);
     }
     if (ra == frame_ra && r == 0 && bmp)
-        on_frame(bmp);
+        on_frame(bmp, phys ? *phys : 0);
     return r;
 }

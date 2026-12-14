@@ -3,22 +3,16 @@
 **Goal:** the film shelf, roll loading (the camera sets ISO, white balance and style), a frame
 counter and a viewfinder HUD on the NEX-5N itself, as M-Film does on a Canon with Magic Lantern.
 
-**Status (2026-12-13):** stages 0 and 1 done. Firmware 1.02 unpacked and inventoried. The
-owner's camera (firmware 1.00) read through the updater shell, with a full NAND backup, and the live
-system read through service mode. The screen is drawn from userspace (`im.elf`: `/dev/mem`,
-`/dev/uio0`), not through Linux framebuffer devices. The OSD plane is found and decoded: 640 × 480
-RGBA4444 at physical `0x859BF000`, double-buffered with `0x85929000`. A frame is shown by a
-message to Sony's display component VDF (`libObj.so` `0x5a1d98`), not a register write. Each
-frame is a GRM bitmap, and all 17 `GRM_*` functions can be replaced by a library preloaded into
-`im.elf` (Sony's loader supports `LD_PRELOAD`). The hook is designed: wrap
-`GRM_bitmapGetPhysicalAddress` at the frame call, and draw through `GRM_bitmapWriteLockBits`. The
-toolchain is proven offline under qemu. `init` reads `/setting/env.txt` into `im.elf`'s environment
-on a cold boot. **The hook library is built and passes its tests offline** (`research/hook/`,
-13 KB). Next:
-1. Zadig again (owner's OK), then a read-only session with `stage1_live.py --check`.
-2. Then the first live test, with the owner's OK: launch option A or B. As far as the search went,
-nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
-tweaks. Treat every step as new ground.
+**Status (2026-12-13): the film overlay runs on the camera.** Stages 0 and 1 are done (firmware
+1.02 inventoried, the owner's camera read with a full NAND backup, the live system read through
+service mode). The screen is drawn from userspace by `im.elf` into two 640 × 480 RGBA4444 OSD
+planes (`0x85929000`, `0x859BF000`). A 13 KB library preloaded into `im.elf` (`research/hook/`)
+wraps `GRM_bitmapGetPhysicalAddress` at the frame call and writes a strip of film with the film
+name and `0/36` into the top-left of every frame. It's installed on the camera's settings
+partition (`/setting/env.txt` + `dmode`) and **the owner saw it on screen**. Details under
+"Stage 2: first live run". As far as the search went, nobody has published custom UI code
+running on a NEX-5N. Next: make the counter count real shots (find a once-per-shot hook point),
+keep the hook armed across cold boots, then roll state and the film shelf.
 
 ## What is known
 
@@ -320,6 +314,48 @@ each run. [V] means read in the code; [I] means inferred.
 - **Open:** format 1 or 7; the second show path `FUN_005ad024` (YUV composite); which screen
   algorithm is in use; the `gperm*` argument structures.
 
+### Stage 2: first live run (2026-12-13, owner's OK; `live-6.txt` … `live-16.txt`)
+
+- **Install, `stage1_live.py --install`:**
+  - **Sending:** the console takes about 60 typed bytes a second, because it echoes and redraws
+    every character. So the library goes gzipped (6 KB) as a script of `echo -n -e '\0ooo…'`
+    lines, piped into `cat` with `stty -echo`: 23 kB of text in about 20 s. The camera rebuilds
+    it with its own `echo -e` and `gunzip`; this was rehearsed first with the camera's BusyBox
+    under qemu.
+  - **Guards, each only if the one before passed:** the `md5` matches; the camera's own loader
+    loads it into `/bin/busybox` and the hook prints its load line; it's copied beside the old
+    library and renamed over it (a running `im.elf` keeps the old file); then `env.txt`, the
+    one-shot arm file, and `dmode` (`3`) last.
+  - **A deadlock to avoid:** the first attempt wrote all its input before reading any output and
+    hung. `run_terminal` now sends from a separate thread.
+- **Cold boot:**
+  - **A battery pull doesn't give one.** It resumed the same RAM snapshot twice (kernel time
+    8589 s each time), even after `echo 1 > /sys/power/image_drop` (`dropped wbi`).
+  - **What works:** the drop plus `reboot -f` from the service shell (`--reboot`). Uptime is then
+    about 100 s, and `init` reads `env.txt`.
+  - **What the camera does after each resume:** it drops the snapshot and starts a new one about
+    15–30 s later. The new one is cancelled while USB is active (`do_make_image: canceled`).
+  - `image_drop`'s store handler accepts only `1` and calls `wbi_drop()` (disassembled from the
+    1.02 kernel, base `0xc0018000`).
+- **In `im.elf` (pid 371, libObj at `0x40048000`):**
+  - **The frame call is right.** It returns to `libObj+0x59edef`, with format 1, 640 × 480 and
+    stride 640. The other early calls return to `+0x59bf7f`, `+0x5af4cd` and `+0x5ab401`.
+  - **The bitmap is always already locked there** (try-lock `-8`). So the hook writes straight
+    into the plane the real call just named, through `/dev/mem` (`O_SYNC`, uncached, as `im.elf`
+    maps it). It does this only for the two known planes and only within 640 × 480 × 2 bytes;
+    `test/run.sh` 1i proves it against a sparse file standing in for `/dev/mem`. Frames alternate
+    `0x85929000` / `0x859BF000`, every one drawn (`direct=` count).
+  - **Format 1 is RGBA4444** as decoded from the dumps: the colours came out right.
+  - **Every program started at boot loads the library**, since `init`'s environment is global:
+    117 pids map it, threads included. Outside `im.elf` it does nothing.
+- **Undo:**
+  1. `--uninstall`: clears `LD_PRELOAD` in the shell, then removes `dmode`, `env.txt`, the arm
+     file and the library.
+  2. `--reboot`, for a cold boot without the hook.
+- **Arming:** the arm file was used up by this boot. The next cold boot runs passive until
+  `--install` (or a new arm file) re-arms it. A clean power-off may snapshot the running hook, so
+  later normal power-ons keep it.
+
 ### Stage 2: the hook library, built and tested offline (2026-12-13)
 
 `research/hook/`: see `README.md` (the hook) and `OVERLAY.md` (the renderer).
@@ -537,6 +573,16 @@ Mount the libraries read-only, e.g.
   `oem150.inf` package still in the store, with no second Zadig step. The session ran for 19 s and
   saved `live-5.txt`; the camera went back to `0579`. Findings are under "how `im.elf` starts".
   libusb stays on `0579` until the owner decides (the camera doesn't mount as a drive meanwhile).
+- **2026-12-13, first live run (owner's OK: "go straight to live test"):** the overlay showed on
+  the camera. The sequence:
+  1. `--install` (the first try deadlocked; fixed).
+  2. A battery pull, which resumed the old snapshot.
+  3. `--drop` plus a battery pull, which resumed it again.
+  4. `--reboot`, a cold boot. The hook loaded but the lock was always busy.
+  5. The `/dev/mem` path, `--install` again, then `--reboot`: drawn on every frame. The owner:
+     "it shows up!".
+
+  Details under "Stage 2: first live run".
 
 ## Sources
 

@@ -96,14 +96,24 @@ details in NOTES:
   (risky: dark screen → battery pull); (B) lasting, `/setting/mode/dmode` + `/setting/env.txt`,
   then a cold boot. A normal power-on resumes a RAM snapshot. Both need the owner's OK.
 
-**The hook library is built** (`research/hook/`, `libnex5nhook.so`, 13 KB; a strip of film with
-the film name and `12/36` at the top left) and passes 57 checks under qemu with a mock libObj. In
-the real `im.elf` under qemu it finds libObj and its GRM functions. Next, each step needs the
-owner's OK:
-1. Done 2026-12-13: the read-only `--check` session (findings in NOTES, "how `im.elf` starts").
-   libusb is on `054C:0579` again, so the camera doesn't mount as a drive until it's removed.
-2. The first live test, through launch option A (RAM only) or B (`env.txt`, lasting). Run it with
-   `NEX5N_LOG` on tmpfs to confirm the `0x59edef` offset.
+**The film overlay runs on the camera (2026-12-13, the owner saw it).** `research/hook/`
+(`libnex5nhook.so`, 13 KB) is installed on the settings partition: `/setting/nex5n.so`,
+`/setting/env.txt`, `/setting/mode/dmode` (`3`) and a one-shot arm file. `init` preloads it on a
+cold boot. It draws a strip of film reading `PORTRA 400  0/36` at the top left of every frame,
+straight into the OSD plane through `/dev/mem`, because the frame is always locked at the hook
+point. `stage1_live.py` modes:
+- `--install`: writes the hook to `/setting`.
+- `--reboot`: drops the snapshot, then `reboot -f`. This is the only cold boot that works; a
+  battery pull resumes the old snapshot.
+- `--uninstall`: removes the hook.
+- `--check`: read only, including the hook's log `/tmp/nex5n.log`.
+
+All but `--check` write to the camera: owner's OK each time. libusb-win32 is on `054C:0579`, so
+the camera doesn't mount as `D:`. Next:
+1. Count real shots (find a once-per-shot hook point offline).
+2. Re-arm automatically after a healthy boot.
+3. Roll state and the film shelf.
+
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
 To make the camera mount as `D:` again, remove libusb from `0579` (Device Manager → uninstall
 device, tick "delete the driver"; or `pnputil /delete-driver`); service mode then needs Zadig again.

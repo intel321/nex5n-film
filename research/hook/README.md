@@ -2,7 +2,9 @@
 
 `libnex5nhook.so` is preloaded into the camera program `im.elf`. It draws the film overlay
 (`overlay.h`, `overlay.c`) into each OSD frame just before GRM hands the frame to the display.
-Tested under qemu only: **it has not run on the camera.**
+**It runs on the camera (2026-12-13):** see `research/NOTES.md`, "Stage 2: first live run". At the frame call the
+bitmap is always locked (`-8`), so the hook draws through `/dev/mem` into the plane the real call
+named (the two known planes only).
 
 | File | What |
 |---|---|
@@ -87,12 +89,14 @@ runs init functions. This was proven with im.elf and with the test program.
   ARMv7 instructions. Imports: `close dladdr dlsym getenv getpid open write` (and `raise`, from
   libgcc's divide-by-zero handler). All are in libsonyc or libsonydl.
 
-## Not proven (camera only)
+## Settled on the camera (2026-12-13)
 
-- That the frame call really returns to `libObj+0x59edef` (inferred from the `blx`). The first
-  8 logged calls show the real return addresses: check them on the first live run.
-- That the frame isn't already locked at that point. A steady `skip_lock` count would mean it
-  is (the `FUN_0059eeac` path).
-- Format 1 vs 7, and whether the OSD is RGBA4444 as the renderer assumes.
-- The cost of drawing into uncached `/dev/mem` memory on every frame.
-- With nothing changing on screen, no frame is sent and the overlay isn't redrawn (by design).
+- **The frame call:** it returns to `libObj+0x59edef`, format 1 (RGBA4444), 640 × 480, stride 640.
+- **The lock:** the frame is always locked at that point (`-8`). The `/dev/mem` path draws every
+  frame instead.
+
+## Still open
+
+- What uncached writes cost on each frame (the camera feels normal).
+- No redraw when nothing on screen changes, by design.
+- The strip covers Sony's top-left icons, and on opaque Sony screens it shows as a window onto live view.
