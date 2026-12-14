@@ -19,7 +19,8 @@ research/camera/<date>/live.txt (git-ignored).
               process tree, tmpfs, applets, /setting, device nodes)    -> live-N.txt
     --install     WRITES the hook to /setting (owner's OK each time)    -> live-N.txt
                   (+ --probe: also the once-per-shot probe, research/hook/probe;
-                  without it the probe is removed). Creates the roll file
+                  without it the probe is removed; --keyprobe: the key probe,
+                  research/hook/keyprobe, likewise). Creates the roll file
                   /setting/nex5n.roll (PORTRA 400, 36) if there is none
     --status  read only, quick: the roll file and the hook's last lines     -> live-N.txt
     --roll "FILM" [N]  WRITES: loads a new roll, frame 0 of N (default 36);
@@ -158,13 +159,17 @@ CHECK_COMMANDS = [
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "build")
 HOOK_LIB = os.path.join(BUILD, "hook", "libnex5nhook.stripped.so")
 PROBE_LIB = os.path.join(BUILD, "probe", "libnex5nprobe.stripped.so")
+KEYPROBE_LIB = os.path.join(BUILD, "keyprobe", "libnex5nkeyprobe.stripped.so")
 # --probe adds the once-per-shot probe (research/hook/probe); init splits env.txt on whitespace, so
 # the two libraries are joined with ':' (Sony's NetBSD loader takes ':' or ' ', checked under qemu)
 WITH_PROBE = "--probe" in sys.argv
-HOOK_FILES = [(HOOK_LIB, "nex5n", "nex5n. load")] + ([(PROBE_LIB, "nex5p", "shot. load")] if WITH_PROBE else [])
+WITH_KEYPROBE = "--keyprobe" in sys.argv          # the key probe, research/hook/keyprobe
+HOOK_FILES = ([(HOOK_LIB, "nex5n", "nex5n. load")] + ([(PROBE_LIB, "nex5p", "shot. load")] if WITH_PROBE else []) +
+              ([(KEYPROBE_LIB, "nex5k", "key. load")] if WITH_KEYPROBE else []))
 HOOK_ENV = ("LD_PRELOAD=" + ":".join(f"/setting/{name}.so" for _, name, _ in HOOK_FILES) +
             " NEX5N_ARM=/setting/nex5n.arm NEX5N_LOG=/tmp/nex5n.log NEX5N_ROLL=/setting/nex5n.roll" +
-            (" NEX5N_PROBE_MAX=20" if WITH_PROBE else ""))
+            (" NEX5N_PROBE_MAX=20" if WITH_PROBE else "") +
+            (" NEX5N_PROBE_LOG=/tmp/nex5n-keys.log" if WITH_KEYPROBE else ""))   # its own 2000-line cap
 
 
 def roll_line(frame, frames, key, film):
@@ -184,6 +189,7 @@ STATUS_COMMANDS = [
     "echo '### START'",
     "echo '### roll'; cat /setting/nex5n.roll; cat /proc/uptime",
     "echo '### hook log'; busybox grep -E 'load|photo|roll|re-armed' /tmp/nex5n.log | busybox tail -n 12",
+    "echo '### key log'; busybox grep -v -E ' real | load ' /tmp/nex5n-keys.log | busybox tail -n 60",
     "echo '### END'",
 ]
 
@@ -256,7 +262,8 @@ def install_commands():
     # place by the hook. Without --probe the probe goes.
     steps = guards + copies + [
         f"{{ [ -e /setting/nex5n.roll ] || echo '{roll_line(0, 36, -1, 'PORTRA 400')}' > /setting/nex5n.roll; }} && "
-        + ("" if WITH_PROBE else "rm -f /setting/nex5p.so && ") + "echo STEP-ROLL-OK",
+        + ("" if WITH_PROBE else "rm -f /setting/nex5p.so && ") + ("" if WITH_KEYPROBE else "rm -f /setting/nex5k.so && ")
+        + "echo STEP-ROLL-OK",
         f"echo '{HOOK_ENV}' > /setting/env.txt && echo -n 1 > /setting/nex5n.arm && "
         "echo -n 3 > /setting/mode/dmode && echo STEP-INSTALL-OK"]
     for i, step in enumerate(steps):
@@ -266,7 +273,7 @@ def install_commands():
         cmds.append(line)
     cmds += [
         "rm -f /tmp/nex5n.ok* " + " ".join(f"/tmp/{name}.part" for _, name, _ in HOOK_FILES) + "; "
-        "ls -l /setting/nex5n.so /setting/nex5p.so /setting/nex5n.arm /setting/nex5n.roll /setting/env.txt /setting/mode; "
+        "ls -l /setting/nex5n.so /setting/nex5p.so /setting/nex5k.so /setting/nex5n.arm /setting/nex5n.roll /setting/env.txt /setting/mode; "
         "cat /setting/env.txt /setting/nex5n.roll; busybox od -c /setting/mode/dmode",
         "echo '### END'",
     ]
@@ -299,7 +306,7 @@ UNINSTALL_COMMANDS = [
     "echo '### START'",
     # the shell itself inherits LD_PRELOAD when the hook is active: without the library every
     # later program would fail to start (a missing LD_PRELOAD file is fatal), so drop it first
-    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so /setting/nex5p.so /setting/nex5n.roll; "
+    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so /setting/nex5p.so /setting/nex5k.so /setting/nex5n.roll; "
     "ls -la /setting /setting/mode; echo STEP-UNINSTALL-DONE",
     "echo '### END'",
 ]
