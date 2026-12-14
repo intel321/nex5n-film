@@ -105,8 +105,8 @@ owner's OK:
 2. The first live test, through launch option A (RAM only) or B (`env.txt`, lasting). Run it with
    `NEX5N_LOG` on tmpfs to confirm the `0x59edef` offset.
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
-**The libusb driver is off the camera's mass-storage mode** (it mounts as `D:`). Service mode will
-need Zadig again.
+To make the camera mount as `D:` again, remove libusb from `0579` (Device Manager → uninstall
+device, tick "delete the driver"; or `pnputil /delete-driver`); service mode then needs Zadig again.
 
 ## Rules
 

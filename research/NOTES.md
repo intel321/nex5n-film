@@ -430,7 +430,9 @@ git-ignored):
     PATH=/sbin:/bin:/usr/sbin:/usr/bin:/devel/usr/bin MALLOC_OPTIONS=gfffffffff PWD=/`, with no
     `LD_PRELOAD`. `bootin` (pids 366, 368, 369) has the same.
   - **The process tree:** `im.elf` (371) is a child of **init**, not `bootin`. The service shell
-    (`ash`, 640) is a child of `im.elf`'s `ULOGIOD_MAIN` (372), so it dies with `im.elf`.
+    (`ash`, 640) is a child of `ULOGIOD_MAIN` (372), itself a child of `im.elf`. Its console
+    runs through `im.elf`'s service-mode handler, so restarting `im.elf` from this shell most
+    likely cuts the console (option A must detach first and can't watch the result).
     `sh -c "trap '' HUP; …"` works.
   - **Tools:** tmpfs is in `/proc/filesystems`. BusyBox has no `setsid` (confirmed).
   - **`/setting`** (nflasha2, vfat, rw, sync) has 1.26 MB free. `/setting/mode/` exists but is
