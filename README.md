@@ -12,6 +12,9 @@ it. So this does the rest:
 - **[Darkroom](darkroom/)**: M-Film's own darkroom code with its 68 films, from the open-source
   darkroom of [M-Film X-Pan for Sony](https://github.com/Perry76/mfilm-sony), run in Docker.
   Double-click `darkroom\Start-Darkroom.bat` with the card in the PC.
-- **[Research](research/NOTES.md)**: toward a film OS on the camera itself. Early.
+- **[On the camera](research/hook/README.md)**: a library the camera loads (Sony's firmware is
+  untouched). It adds a film strip with a frame counter, and a film shelf on the lower-right soft
+  key to load a roll of any of the 68 films. It runs on the owner's NEX-5N; installing it needs
+  service mode over USB (`research/stage1_live.py`). Research log: [NOTES](research/NOTES.md).
 
 Not affiliated with HNGSeries, Perry76 or Sony. GPL-2.0, like M-Film.

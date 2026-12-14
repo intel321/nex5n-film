@@ -96,29 +96,46 @@ details in NOTES:
   (risky: dark screen → battery pull); (B) lasting, `/setting/mode/dmode` + `/setting/env.txt`,
   then a cold boot. A normal power-on resumes a RAM snapshot. Both need the owner's OK.
 
-**The film overlay runs on the camera (2026-12-13, the owner saw it).** `research/hook/`
-(`libnex5nhook.so`, 13 KB) is installed on the settings partition: `/setting/nex5n.so`,
-`/setting/env.txt`, `/setting/mode/dmode` (`3`) and a one-shot arm file. `init` preloads it on a
-cold boot. It draws a strip of film reading `PORTRA 400  0/36` at the top left of every frame,
-straight into the OSD plane through `/dev/mem`, because the frame is always locked at the hook
-point. `stage1_live.py` modes:
-- `--install`: writes the hook to `/setting`.
+**The film OS runs on the camera (2026-12-13, tested by the owner).**
+
+`research/hook/` builds `libnex5nhook.so`, 26 KB. It lives on the settings partition as
+`/setting/nex5n.so`, with `/setting/env.txt`, `/setting/mode/dmode` (`3`), a one-shot arm file
+and the roll file `/setting/nex5n.roll`. `init` preloads it into `im.elf` on a cold boot. It does
+three things:
+
+- **The strip:** film and frame (`TRI-X 400  9/24`) at the top left of every frame, drawn
+  straight into the OSD plane through `/dev/mem`.
+- **The counter:** it wraps libmpr's `ConPutWriteStill`, which fires once per saved photo.
+  - RAW + JPEG and burst count once a shot, and the count survives a power-off.
+  - It stops at the roll's end, where the strip turns amber.
+- **The film shelf:** M-Film's 68 films, opened by the lower-right soft key. Sony never sees that
+  key; the owner chose to lose its Help Guide and playback delete.
+  - Up/down or the wheel move, left/right pick 24 or 36, and the centre loads the roll at 0.
+  - MENU or the soft key close it. The shutter closes it and still shoots.
+  - Keys come through libObj's `AbstractUtilityManager::pushEvent`.
+
+Not done: ISO and white balance stay manual (`presets/PRESETS.md`), and the darkroom doesn't know
+which film a roll was.
+
+`stage1_live.py` modes. All but `--check`, `--status` and `--keys` write to the camera, so they
+need the owner's OK each time:
+- `--install`: writes the hook and keeps the roll. `--probe` and `--keyprobe` add the research
+  probes.
 - `--reboot`: drops the snapshot, then `reboot -f`. This is the only cold boot that works; a
   battery pull resumes the old snapshot.
-- `--uninstall`: removes the hook.
-- `--check`: read only, including the hook's log `/tmp/nex5n.log`.
-- `--status`: read only, about 7 s: the roll file and the hook's last log lines.
-- `--roll "FILM" N`: loads a new roll (frame 0 of N); the hook takes it within 64 drawn frames.
+- `--uninstall`: removes everything.
+- `--roll "FILM" N`: loads a roll from the PC.
+- `--check`: a full read.
+- `--status`: about 7 s; the roll and the hook's last log lines.
+- `--keys`: the key probe's lines.
 
-All but `--check` write to the camera: owner's OK each time. libusb-win32 is on `054C:0579`, so
-the camera doesn't mount as `D:`. Next:
-1. ~~Count real shots~~: done 2026-12-13. The hook wraps libmpr's `ConPutWriteStill`, which fires
-   once per saved photo, and keeps the roll in `/setting/nex5n.roll`. `--roll "FILM" N` loads a
-   new roll. The counter survived a power-off.
-2. ~~Re-arm after a healthy boot~~: done (after 300 frames).
-3. The film shelf: built and tested offline (2026-12-13). The lower-right soft key opens and
-   closes it, and Sony never sees that key (the owner's choice). Key codes confirmed on the camera with `research/hook/keyprobe`
-   (`--install --keyprobe`, `--keys`). Next: test it on the camera.
+Safety:
+- A boot that doesn't reach 300 drawn frames leaves the hook disarmed on the next cold boot.
+- `NEX5N_OFF` or `NEX5N_KEYS=0` in `env.txt` turn it off.
+- The hook's log is `/tmp/nex5n.log`. `/tmp` is flash, so it's capped at 2000 lines a boot.
+
+libusb-win32 is on `054C:0579`, so the camera doesn't mount as `D:`. Ideas, not promised: set
+ISO and white balance from the shelf, tag rolls for the darkroom.
 
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
 To make the camera mount as `D:` again, remove libusb from `0579` (Device Manager → uninstall

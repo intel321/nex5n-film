@@ -601,6 +601,18 @@ Mount the libraries read-only, e.g.
     boot and moves the last boot's log to `.1`.
   - **`--roll "TRI-X 400" 24`:** the next shot read `TRI-X 400 1/24`. The strip only changed at
     that shot, because the re-read came every 512 drawn frames; it is 64 now.
+- **2026-12-13, keys and the film shelf on the camera (owner's OK):**
+  - **The key probe** (`--install --keyprobe`, `--keys`, `live-50.txt`) confirmed that keys reach
+    `im.elf` through `AbstractUtilityManager::pushEvent`, as `0x15GGKKKA`. PLAY never comes this
+    way. The lower-right soft key (DELETE) opens Sony's Help Guide on the shooting screen.
+  - **The probe's log filled at boot** with idle events `0x11012006` and `0x1101400x`; they are no
+    longer logged as keys.
+  - **The installer** overflowed the console's 4 KB input buffer (a bell for each lost character)
+    while the camera decoded the previous file. It now waits for a marker before sending each one.
+  - **A long press of the soft key failed:** the key's release came about 0.3 s after the press,
+    however long it was held. The owner chose to give the key to the shelf outright.
+  - **On the camera, the owner:** "it works". They opened the shelf, loaded CINESTILL 400T 36, and
+    the next shot counted `1/36` (`live-57.txt`).
 - **2026-12-13, new build on the camera; RAW + JPEG and burst:** after the cold boot the hook
   loaded `TRI-X 400 1/24`, keeping the roll across the install. Then 2 RAW + JPEG singles and a
   burst gave 8 shots and 8 consecutive keys, one count each, ending at `9/24` (`live-33.txt`).
