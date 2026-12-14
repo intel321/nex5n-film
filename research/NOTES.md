@@ -593,6 +593,11 @@ Mount the libraries read-only, e.g.
     line, so the installer now sends short lines.
   - **The console starts with the kernel's log after a resume:** commands typed then were lost, so
     the script now waits until the shell echoes `### START`.
+- **2026-12-13, the frame counter on the camera (owner's OK):** `--install` then `--reboot`. The
+  owner shot through a power-off and on: "it counted up". The log has one line per file,
+  `DSC00290`–`DSC00295` (6 files), and the roll file reads `6 36 1020295 PORTRA 400`.
+  - **`/tmp` is flash:** it is `nflasha7` (FAT, shared with `/log`, 9.7 MB free), so the hook's log
+    survives restarts and grows by about a line a photo. It needs a size cap.
 
 ## Sources
 

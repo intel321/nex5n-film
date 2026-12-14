@@ -109,9 +109,14 @@ written and carrying its path (`ms:/DCIM/102MSDCF/DSC00287.JPG`). `MprIf::WriteS
 - It stops at the roll's end, where the strip turns amber.
 - It writes the roll file in place after each photo. Disarmed, it counts nothing.
 
-`test/run.sh` 1j–1l test it, chained with the probe as well. Not yet tested: RAW + JPEG, burst,
-and whether the count survives a normal power-off. That depends on what a warm resume does to the
-`/setting` cache: the hook re-reads the file at each photo and every 512 drawn frames.
+`test/run.sh` 1j–1l test it, chained with the probe as well.
+
+**On the camera (2026-12-13, `live-26.txt`):** the owner shot through a power-off and on, and the
+strip counted up. Each photo gave one `[nex5n] photo` line: 6 in all, `DSC00290`–`DSC00295`, with
+consecutive keys. The roll file then read `6 36 1020295 PORTRA 400`. Uptime ran on through the
+power-off (268 s at the check), so the camera kept running rather than resuming an old snapshot.
+
+Not yet tested: RAW + JPEG and burst.
 
 ## Still open
 

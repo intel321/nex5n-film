@@ -110,9 +110,12 @@ point. `stage1_live.py` modes:
 
 All but `--check` write to the camera: owner's OK each time. libusb-win32 is on `054C:0579`, so
 the camera doesn't mount as `D:`. Next:
-1. Count real shots (find a once-per-shot hook point offline).
-2. Re-arm automatically after a healthy boot.
-3. Roll state and the film shelf.
+1. ~~Count real shots~~: done 2026-12-13. The hook wraps libmpr's `ConPutWriteStill`, which fires
+   once per saved photo, and keeps the roll in `/setting/nex5n.roll`. `--roll "FILM" N` loads a
+   new roll. The counter survived a power-off.
+2. ~~Re-arm after a healthy boot~~: done (after 300 frames).
+3. The film shelf (choosing a roll on the camera), a size cap for the log (`/tmp` is flash),
+   RAW + JPEG and burst checks.
 
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
 To make the camera mount as `D:` again, remove libusb from `0579` (Device Manager → uninstall
