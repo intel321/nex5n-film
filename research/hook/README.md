@@ -60,6 +60,8 @@ diagnostics. Counters are atomic (ARMv6K `ldrex/strex`, inlined). The total call
 | `NEX5N_OFF` | Set to anything: forward only, never draw or lock |
 | `NEX5N_LOG` | File to append to (`-` = stderr). Logs one line at load (pid, libObj base, real addresses), the first 8 calls (return address as `libObj+offset`), frames #0–3 and every 256th, and the counters at exit. Each line opens, appends and closes the file. Unset: silent |
 | `NEX5N_FILM` | Film name for the overlay, upper-cased, up to 23 characters. Default `PORTRA 400`. The state is `{film, 0, 36}` |
+| `NEX5N_ROLL` | The roll file, `frame roll lastkey FILM` padded to 64 bytes (the installer creates it). Read at load, at each photo and every 512 drawn frames; rewritten in place after each photo, never created or resized. Its film wins over `NEX5N_FILM` |
+| `NEX5N_ARM` | One-shot arm file: deleted at load (unset or missing: forward only), written back after 300 drawn frames |
 | `NEX5N_FRAME_RA` | **Test only.** Hex offset of the frame call's return address in libObj (default `59edef`). The mock's frame site can't sit at `0x59edef`; `run.sh` reads its offset with objdump |
 
 `getenv` works in the constructor: Sony's loader (NetBSD `ld.elf_so`) sets `environ` before it
@@ -94,6 +96,22 @@ runs init functions. This was proven with im.elf and with the test program.
 - **The frame call:** it returns to `libObj+0x59edef`, format 1 (RGBA4444), 640 × 480, stride 640.
 - **The lock:** the frame is always locked at that point (`-8`). The `/dev/mem` path draws every
   frame instead.
+
+## The frame counter (2026-12-13)
+
+The probe (`probe/`) found the once-per-photo point on the camera: 3 photos gave exactly 3 calls
+of `MprMonCtrl::ConPutWriteStill`, libmpr's "still written" callback, each after its file was
+written and carrying its path (`ms:/DCIM/102MSDCF/DSC00287.JPG`). `MprIf::WriteStill` also fired
+3 times, but before the write. The hook now wraps the callback too:
+
+- It forwards first, then counts if the write succeeded (`cb[0] == 0`) and the path has a number.
+- Its key is folder × 10000 + file number, so the RAW and JPEG of one photo count once.
+- It stops at the roll's end, where the strip turns amber.
+- It writes the roll file in place after each photo. Disarmed, it counts nothing.
+
+`test/run.sh` 1j–1l test it, chained with the probe as well. Not yet tested: RAW + JPEG, burst,
+and whether the count survives a normal power-off. That depends on what a warm resume does to the
+`/setting` cache: the hook re-reads the file at each photo and every 512 drawn frames.
 
 ## Still open
 

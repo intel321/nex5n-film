@@ -583,6 +583,16 @@ Mount the libraries read-only, e.g.
      "it shows up!".
 
   Details under "Stage 2: first live run".
+- **2026-12-13, the shot probe (owner's OK: "push it and run the next step"):** `--install
+  --probe` installed the hook and probe; 3 photos after `--reboot`. The probe log (`live-22.txt`)
+  shows 3 calls each of `WriteStill`, `LogWriteStill` and `ConPutWriteStill`. The last fires after
+  each file is written, with its path (`DSC00287`–`DSC00289.JPG` in `102MSDCF`). `FlushWriteStill`
+  fires 3 to 6 times a photo, `SetExifInfo` twice, `ReserveEntryNumbers` at random times. The hook's
+  frame counter uses `ConPutWriteStill` (`research/hook/README.md`).
+  - **Two console limits found:** the camera has no `stty`, and the console dropped a 1,221-character
+    line, so the installer now sends short lines.
+  - **The console starts with the kernel's log after a resume:** commands typed then were lost, so
+    the script now waits until the shell echoes `### START`.
 
 ## Sources
 

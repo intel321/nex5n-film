@@ -18,7 +18,11 @@ research/camera/<date>/live.txt (git-ignored).
     --check   read-only answers for the launch plan (argv, environment,
               process tree, tmpfs, applets, /setting, device nodes)    -> live-N.txt
     --install     WRITES the hook to /setting (owner's OK each time)    -> live-N.txt
-                  (+ --probe: also the once-per-shot probe, research/hook/probe)
+                  (+ --probe: also the once-per-shot probe, research/hook/probe;
+                  without it the probe is removed). Creates the roll file
+                  /setting/nex5n.roll (PORTRA 400, 36) if there is none
+    --roll "FILM" [N]  WRITES: loads a new roll, frame 0 of N (default 36);
+                  the hook takes it at the next photo                   -> live-N.txt
     --uninstall   WRITES: removes dmode, env.txt and the hook           -> live-N.txt
     --drop        WRITES: drops the warm-boot snapshot, then holds the
                   session open until the battery is pulled (cold boot)  -> live-N.txt
@@ -135,7 +139,7 @@ CHECK_COMMANDS = [
     "echo '### kernel log: snapshot, start'; dmesg | busybox grep -i -E 'wbi|warm|resume|Linux version|nex5n' | busybox tail -n 12",
     "echo '### uptime, boot profile'; cat /proc/uptime; cat /proc/snsc_boot_time 2>&1 | busybox tail -n 25",
     "echo '### echo escapes (the install sends files this way)'; echo -n -e 'A\\0101\\0000\\0377\\0047Z' | busybox od -c",
-    "echo '### nex5n hook'; ls -l /setting/env.txt /setting/nex5n.so /setting/nex5n.arm /setting/mode 2>&1; "
+    "echo '### nex5n hook'; ls -l /setting/env.txt /setting/nex5n.so /setting/nex5n.arm /setting/nex5n.roll /setting/mode 2>&1; cat /setting/nex5n.roll 2>&1; "
     "cat /setting/env.txt 2>&1; cat /tmp/nex5n.log 2>&1; for p in /proc/[0-9]*; do grep -q nex5n $p/maps 2>/dev/null && echo \"mapped in ${p#/proc/} $(cat $p/cmdline | busybox head -c 40)\"; done",
     # added after the first --check run (2026-12-13): the warm-boot controls, read only
     "echo '### warm boot'; for f in /sys/power/*; do echo \"$f: $(cat $f 2>&1)\"; done; "
@@ -158,7 +162,35 @@ PROBE_LIB = os.path.join(BUILD, "probe", "libnex5nprobe.stripped.so")
 WITH_PROBE = "--probe" in sys.argv
 HOOK_FILES = [(HOOK_LIB, "nex5n", "nex5n. load")] + ([(PROBE_LIB, "nex5p", "shot. load")] if WITH_PROBE else [])
 HOOK_ENV = ("LD_PRELOAD=" + ":".join(f"/setting/{name}.so" for _, name, _ in HOOK_FILES) +
-            " NEX5N_ARM=/setting/nex5n.arm NEX5N_LOG=/tmp/nex5n.log" + (" NEX5N_PROBE_MAX=20" if WITH_PROBE else ""))
+            " NEX5N_ARM=/setting/nex5n.arm NEX5N_LOG=/tmp/nex5n.log NEX5N_ROLL=/setting/nex5n.roll" +
+            (" NEX5N_PROBE_MAX=20" if WITH_PROBE else ""))
+
+
+def roll_line(frame, frames, key, film):
+    """The roll file's content without its newline: "frame roll lastkey FILM", padded to 63
+    characters (echo adds the 64th, the newline). The hook rewrites those 64 bytes in place after
+    each photo and never creates or resizes the file (research/hook/nex5n_hook.c, NEX5N_ROLL)."""
+    film = " ".join(film.upper().split())
+    if not film or len(film) > 23 or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .+-" for c in film):
+        sys.exit(f"film name {film!r}: 1-23 characters, letters, digits, space . + -")
+    if not 1 <= frames <= 999:
+        sys.exit(f"frames {frames}: 1-999")
+    return f"{frame} {frames} {key} {film}".ljust(63)
+
+
+def roll_commands():
+    i = sys.argv.index("--roll")
+    film = sys.argv[i + 1] if len(sys.argv) > i + 1 else ""
+    frames = int(sys.argv[i + 2]) if len(sys.argv) > i + 2 and sys.argv[i + 2].isdigit() else 36
+    line = roll_line(0, frames, -1, film)
+    log(f"roll: {line.rstrip()!r} -> /setting/nex5n.roll")
+    return [
+        "echo '### START'",
+        "echo '### roll before'; cat /setting/nex5n.roll; busybox grep -E 'photo|roll' /tmp/nex5n.log | busybox tail -n 5",
+        f"echo '{line}' > /setting/nex5n.roll && echo STEP-ROLL-OK || echo STEP-ROLL-FAILED; "
+        "busybox od -c /setting/nex5n.roll | busybox tail -n 2",
+        "echo '### END'",
+    ]
 SAFE = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
 
 
@@ -210,7 +242,11 @@ def install_commands():
     # so a Ctrl-D landed mid-line and cat never ended. Each step is its own short line, guarded by
     # a marker file the step before leaves.
     cmds.append("echo '### checks and install'; rm -f /tmp/nex5n.ok*")
+    # the roll file is created here, once (a reinstall keeps the roll), and only ever rewritten in
+    # place by the hook. Without --probe the probe goes.
     steps = guards + copies + [
+        f"{{ [ -e /setting/nex5n.roll ] || echo '{roll_line(0, 36, -1, 'PORTRA 400')}' > /setting/nex5n.roll; }} && "
+        + ("" if WITH_PROBE else "rm -f /setting/nex5p.so && ") + "echo STEP-ROLL-OK",
         f"echo '{HOOK_ENV}' > /setting/env.txt && echo -n 1 > /setting/nex5n.arm && "
         "echo -n 3 > /setting/mode/dmode && echo STEP-INSTALL-OK"]
     for i, step in enumerate(steps):
@@ -220,8 +256,8 @@ def install_commands():
         cmds.append(line)
     cmds += [
         "rm -f /tmp/nex5n.ok* " + " ".join(f"/tmp/{name}.part" for _, name, _ in HOOK_FILES) + "; "
-        "ls -l /setting/nex5n.so /setting/nex5p.so /setting/nex5n.arm /setting/env.txt /setting/mode; "
-        "cat /setting/env.txt; busybox od -c /setting/mode/dmode",
+        "ls -l /setting/nex5n.so /setting/nex5p.so /setting/nex5n.arm /setting/nex5n.roll /setting/env.txt /setting/mode; "
+        "cat /setting/env.txt /setting/nex5n.roll; busybox od -c /setting/mode/dmode",
         "echo '### END'",
     ]
     return cmds
@@ -253,7 +289,7 @@ UNINSTALL_COMMANDS = [
     "echo '### START'",
     # the shell itself inherits LD_PRELOAD when the hook is active: without the library every
     # later program would fail to start (a missing LD_PRELOAD file is fatal), so drop it first
-    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so /setting/nex5p.so; "
+    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so /setting/nex5p.so /setting/nex5n.roll; "
     "ls -la /setting /setting/mode; echo STEP-UNINSTALL-DONE",
     "echo '### END'",
 ]
@@ -291,7 +327,21 @@ def run_terminal(backend, commands, path, timeout=240, end=b"### END", need=2):
     def send():
         try:
             time.sleep(1)
-            for c in commands:
+            rest = commands
+            if commands and commands[0] == "echo '### START'":
+                # wait for the shell: right after a resume the console first replays the kernel's
+                # log, and lines typed then were lost (2026-12-13). Typed as ST''ART so the echo of
+                # the typed line doesn't count; resent every 5 s, for up to 60 s.
+                rest = commands[1:]
+                for _ in range(12):
+                    ours.sendall(b"echo '### ST''ART'\n")
+                    t0 = time.time()
+                    while time.time() - t0 < 5 and b"### START" not in out:
+                        time.sleep(0.2)
+                    if b"### START" in out:
+                        break
+                time.sleep(0.5)
+            for c in rest:
                 ours.sendall((c + "\n").encode("latin1"))
                 time.sleep(0.5)
         except OSError:
@@ -351,6 +401,8 @@ def session(camera):
             cmds = install_commands()
         elif "--uninstall" in sys.argv:
             cmds = UNINSTALL_COMMANDS
+        elif "--roll" in sys.argv:
+            cmds = roll_commands()
         elif "--reboot" in sys.argv:
             run_terminal(backend, REBOOT_COMMANDS, path, timeout=60, end=b"### NO END")
             log(f"saved {os.path.basename(path)} (the camera restarted)")

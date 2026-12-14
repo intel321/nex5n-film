@@ -230,3 +230,22 @@ void mock_stats(int out[8])
     out[6] = st.waited;
     out[7] = bmp.writers;
 }
+
+/* ---- the photo-written callback (really libmpr's MprMonCtrl::ConPutWriteStill, called through
+ * libmpr's PLT; here through this library's PLT, which the hook interposes the same way).
+ * Cb_WriteStill: word 0 the error, word 8 the written file's path. ---- */
+static int done_calls;
+
+long _ZNK10MprMonCtrl16ConPutWriteStillEPN5MprIf13Cb_WriteStillE(long self, long cb)
+{
+    done_calls++;
+    return self == 0x5000 && ((long *)cb)[3] == 0x10064 ? 0x3333 : 0x4444;
+}
+
+long mock_photo_done(const char *path, int err)
+{
+    long cb[9] = { err, 0, 0, 0x10064, 0, 0, 0, 0, (long)path };
+    return _ZNK10MprMonCtrl16ConPutWriteStillEPN5MprIf13Cb_WriteStillE(0x5000, (long)cb);
+}
+
+int mock_photo_calls(void) { return done_calls; }

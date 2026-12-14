@@ -48,6 +48,8 @@ $CC -mthumb $COMMON -fno-ipa-icf -fPIC -shared -Wl,-z,defs -Wl,--use-blx $LDCOMM
   -o /out/mock/libObj.so $T/mock_libobj.c -lsonyc -lgcc
 $CC -marm $COMMON -fno-pie -no-pie -nostartfiles -Wl,--dynamic-linker=/lib/libsonyld.so $LDCOMMON \
   -o /out/t_grm /tc/tests/crt0.c $T/t_grm.c /out/mock/libObj.so -lsonyc -lgcc
+$CC -marm $COMMON -fno-pie -no-pie -nostartfiles -Wl,--dynamic-linker=/lib/libsonyld.so $LDCOMMON \
+  -o /out/t_count /tc/tests/crt0.c $T/t_count.c /out/mock/libObj.so -lsonyc -lgcc
 
 step "mock call sites: both reach GRM_bitmapGetPhysicalAddress through the PLT"
 $OBJDUMP -d /out/mock/libObj.so > /tmp/mock.dis
@@ -140,6 +142,52 @@ sys.exit(used)
 PY
 expect 0 $? "busy lock: nothing written outside the plane"
 rm -f /r/tmp/mem
+
+step "1j. the frame counter: one frame per photo number, the roll file written after each"
+J=/tmp/roll-1j
+roll() { printf '%-63s\n' "$1" > /r$J; }      # what the installer writes: 64 bytes
+got() { tr -s ' ' < /r$J | sed 's/ $//'; }     # the file without its padding
+roll "0 36 -1 PORTRA 400"
+D=ms:/DCIM/102MSDCF
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count \
+  $D/DSC00287.JPG $D/DSC00287.ARW $D/DSC00288.JPG "!$D/DSC00289.JPG" - u:$D/DSC00289.JPG \
+  ms:/DCIM/103MSDCF/DSC00001.JPG nopath.JPG > /tmp/1j.out 2>&1
+expect 0 $? "every callback forwarded unchanged"
+grep -E 'photo|t_count|load' /tmp/1j.out
+echo "roll file: $(got) ($(wc -c < /r$J) bytes)"
+[ "$(got)" = "4 36 1030001 PORTRA 400" ] && [ $(wc -c < /r$J) = 64 ]; expect 0 $? "4 frames (ARW twin, error, no path, no number skipped)"
+[ "$(grep -c '\[nex5n\] photo' /tmp/1j.out)" = 4 ]; expect 0 $? "4 photo log lines"
+
+step "1k. a loaded roll: read at load; the counter stops at the roll's end"
+roll "34 36 1020100 tri-x 400"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count \
+  $D/DSC00100.JPG $D/DSC00101.JPG $D/DSC00102.JPG $D/DSC00103.JPG > /tmp/1k.out 2>&1
+expect 0 $? "forwarded"
+grep -E 'photo|load' /tmp/1k.out | cut -c1-150
+grep -q 'film=TRI-X 400 frame=34/36 counter' /tmp/1k.out; expect 0 $? "load line shows the roll"
+echo "roll file: $(got) ($(wc -c < /r$J) bytes)"
+[ "$(got)" = "36 36 1020103 TRI-X 400" ]; expect 0 $? "same key as the roll's last skipped; stops at 36"
+
+step "1l. a roll loaded from outside: taken at the next photo, or within 512 drawn frames"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count \
+  $D/DSC00200.JPG "write:0 24 -1 hp5 plus 400" $D/DSC00201.JPG "write:5 24 -1 ektar 100" frames:511 \
+  frames:1 $D/DSC00202.JPG frames:600 > /tmp/1l.out 2>&1
+expect 0 $? "forwarded"
+grep -E 'photo|roll loaded' /tmp/1l.out
+echo "roll file: $(got) ($(wc -c < /r$J) bytes)"
+[ "$(got)" = "6 24 1020202 EKTAR 100" ] && [ $(wc -c < /r$J) = 64 ]; expect 0 $? "both rolls taken, counted on"
+[ "$(grep 'roll loaded' /tmp/1l.out | tr '\n' '|')" = "[nex5n] roll loaded at=photo frame=0/24 film=HP5 PLUS 400|[nex5n] roll loaded at=frames frame=5/24 film=EKTAR 100|" ]
+expect 0 $? "HP5 at the next photo; EKTAR at drawn frame 512, once"
+roll "9 36 -1 PORTRA 400"
+rm -f /r/tmp/arm-1l
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_ARM=/tmp/arm-1l -E NEX5N_LOG=- /tmp/t/t_count \
+  $D/DSC00300.JPG > /tmp/1l2.out 2>&1
+expect 0 $? "disarmed: forwarded"
+[ "$(got)" = "9 36 -1 PORTRA 400" ] && ! grep -q 'nex5n. photo' /tmp/1l2.out; expect 0 $? "disarmed: not counted"
+$Q $M -E NEX5N_ROLL=$J /tmp/t/t_count $D/DSC00300.JPG > /dev/null 2>&1; expect 0 $? "no hook: same results"
+rm -f /r$J
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count $D/DSC00400.JPG > /tmp/1l3.out 2>&1
+[ $? = 0 ] && [ ! -e /r$J ] && grep -q 'photo key=1020400 frame=1/36' /tmp/1l3.out; expect 0 $? "no roll file: counts in RAM, creates nothing"
 
 step "1h. a program without libObj (busybox): loads, stays silent with a log file"
 rm -f /r/tmp/nex5n-bb.log
