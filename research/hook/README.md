@@ -176,9 +176,10 @@ press, 1 for a release and 4 for a repeat. The keys seen:
 
 The hook wraps `pushEvent` too:
 
-- **Opening the shelf:** a press of the lower-right soft key is held until its release. Released
-  within `NEX5N_HOLD_MS` (800), the press and then the release go on to Sony, so a short press
-  works as before. Held longer, both are dropped and the shelf opens.
+- **Opening the shelf:** the lower-right soft key belongs to the shelf. One press opens it and
+  another closes it, and Sony never sees the key, so its Help Guide and playback delete are gone.
+  That was the owner's choice, made after a timed hold failed: the key's release came about 0.3 s
+  after the press however long it was held.
 - **While it's open:**
   - Up/down and the wheel move through the films.
   - Left/right pick a roll of 24 or 36.
@@ -192,8 +193,8 @@ The hook wraps `pushEvent` too:
   only redraws when something of its own changes.
 - **Off switches:** `NEX5N_KEYS=0`, `NEX5N_OFF` or a disarmed boot pass every key through untouched.
 
-Tests 1t–1w cover a short press, a long press with the shelf's keys and OK, the shutter, a key
-arriving during the hold, and all keys passing when off.
+Tests 1t–1w cover opening, the shelf's keys and OK, the shutter, closing with the soft key,
+and all keys passing when off.
 
 ## Still open
 

@@ -116,8 +116,8 @@ the camera doesn't mount as `D:`. Next:
    once per saved photo, and keeps the roll in `/setting/nex5n.roll`. `--roll "FILM" N` loads a
    new roll. The counter survived a power-off.
 2. ~~Re-arm after a healthy boot~~: done (after 300 frames).
-3. The film shelf: built and tested offline (2026-12-13). Hold the lower-right soft key 1 s to
-   open it. Key codes confirmed on the camera with `research/hook/keyprobe`
+3. The film shelf: built and tested offline (2026-12-13). The lower-right soft key opens and
+   closes it, and Sony never sees that key (the owner's choice). Key codes confirmed on the camera with `research/hook/keyprobe`
    (`--install --keyprobe`, `--keys`). Next: test it on the camera.
 
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
