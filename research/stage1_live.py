@@ -21,6 +21,7 @@ research/camera/<date>/live.txt (git-ignored).
                   (+ --probe: also the once-per-shot probe, research/hook/probe;
                   without it the probe is removed). Creates the roll file
                   /setting/nex5n.roll (PORTRA 400, 36) if there is none
+    --status  read only, quick: the roll file and the hook's last lines     -> live-N.txt
     --roll "FILM" [N]  WRITES: loads a new roll, frame 0 of N (default 36);
                   the hook takes it at the next photo                   -> live-N.txt
     --uninstall   WRITES: removes dmode, env.txt and the hook           -> live-N.txt
@@ -176,6 +177,15 @@ def roll_line(frame, frames, key, film):
     if not 1 <= frames <= 999:
         sys.exit(f"frames {frames}: 1-999")
     return f"{frame} {frames} {key} {film}".ljust(63)
+
+
+# --status: read only, a few seconds: the roll and what the hook last logged
+STATUS_COMMANDS = [
+    "echo '### START'",
+    "echo '### roll'; cat /setting/nex5n.roll; cat /proc/uptime",
+    "echo '### hook log'; busybox grep -E 'load|photo|roll|re-armed' /tmp/nex5n.log | busybox tail -n 12",
+    "echo '### END'",
+]
 
 
 def roll_commands():
@@ -403,6 +413,8 @@ def session(camera):
             cmds = UNINSTALL_COMMANDS
         elif "--roll" in sys.argv:
             cmds = roll_commands()
+        elif "--status" in sys.argv:
+            cmds = STATUS_COMMANDS
         elif "--reboot" in sys.argv:
             run_terminal(backend, REBOOT_COMMANDS, path, timeout=60, end=b"### NO END")
             log(f"saved {os.path.basename(path)} (the camera restarted)")

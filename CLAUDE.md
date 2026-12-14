@@ -107,6 +107,8 @@ point. `stage1_live.py` modes:
   battery pull resumes the old snapshot.
 - `--uninstall`: removes the hook.
 - `--check`: read only, including the hook's log `/tmp/nex5n.log`.
+- `--status`: read only, about 7 s: the roll file and the hook's last log lines.
+- `--roll "FILM" N`: loads a new roll (frame 0 of N); the hook takes it within 64 drawn frames.
 
 All but `--check` write to the camera: owner's OK each time. libusb-win32 is on `054C:0579`, so
 the camera doesn't mount as `D:`. Next:
