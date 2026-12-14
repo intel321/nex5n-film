@@ -424,7 +424,28 @@ git-ignored):
   `/setting/env.txt` (`LD_PRELOAD=/setting/our.so`), copy the library to `/setting/our.so`, then
   cold-boot. These are small files on the settings partition; no Sony file changes. Undo: delete
   `env.txt` from service or updater mode, which boot their own system.
-- **Read-only checks for the next live session:**
+- **Answered by `stage1_live.py --check` (`live-5.txt`, 2026-12-13):**
+  - **`im.elf`'s exact arguments:** `im.elf debug s g r u l i a lazy-global`.
+  - **Its environment:** `LT_ABORTREASON=0 HOME=/ TERM=linux TOPRC=/etc/toprc
+    PATH=/sbin:/bin:/usr/sbin:/usr/bin:/devel/usr/bin MALLOC_OPTIONS=gfffffffff PWD=/`, with no
+    `LD_PRELOAD`. `bootin` (pids 366, 368, 369) has the same.
+  - **The process tree:** `im.elf` (371) is a child of **init**, not `bootin`. The service shell
+    (`ash`, 640) is a child of `im.elf`'s `ULOGIOD_MAIN` (372), so it dies with `im.elf`.
+    `sh -c "trap '' HUP; …"` works.
+  - **Tools:** tmpfs is in `/proc/filesystems`. BusyBox has no `setsid` (confirmed).
+  - **`/setting`** (nflasha2, vfat, rw, sync) has 1.26 MB free. `/setting/mode/` exists but is
+    **empty** (no `dmode`, so `env.txt` isn't read today), and there is no `/setting/sen`. `/tmp`
+    and `/log` are both nflasha7 (flash), with 9.8 MB free.
+  - **Present:** `/usr/lib/LeakTracer.so` (27 KB) and `/dev/bootimg` (10,191). MemFree is 2.2 MB,
+    with 26 MB cached.
+  - **Warm-boot controls in `/sys/power`:** `image_dev`, `image_drop`, `image_mem`, `image_mode`,
+    `reboot_reason`, `reboot_timer`, `state` (offers `mem warm`) and `state_timer`. Kernel modules
+    `warm`, `wbi_cmpr`, `cmpr` and `wdt` are loaded. **`image_drop` is the likely way to force a
+    cold boot** (drop the snapshot); writing to it is a change, so it needs the owner's OK.
+    `--check` now also reads these values and the module parameters.
+  - **Unverified:** whether entering service mode is a cold boot. The same pids in every session
+    fit a resumed snapshot as well as a deterministic cold boot.
+- **Read-only checks for the next live session (left over):**
   - `cat /proc/filesystems` (tmpfs);
   - `od -c /proc/<im.elf>/environ` (its real environment);
   - `ls -l /dev/bootimg /sys`, plus `/proc` nodes for dropping the warm image;
@@ -509,6 +530,11 @@ Mount the libraries read-only, e.g.
   admin prompt was cancelled. It only binds in service mode. To delete it, from an admin
   terminal: `pnputil /delete-driver oem150.inf /uninstall /force` (this pnputil wants `/`
   switches, not `--`). The next service-mode session needs Zadig on `054C:0579` again.
+- **2026-12-13, read-only `--check` (owner's OK):** Zadig 2.9 (hash and Akeo signature checked)
+  put libusb-win32 back on `054C:0579`, with the owner clicking through. Service mode bound to the
+  `oem150.inf` package still in the store, with no second Zadig step. The session ran for 19 s and
+  saved `live-5.txt`; the camera went back to `0579`. Findings are under "how `im.elf` starts".
+  libusb stays on `0579` until the owner decides (the camera doesn't mount as a drive meanwhile).
 
 ## Sources
 

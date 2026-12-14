@@ -127,6 +127,10 @@ CHECK_COMMANDS = [
     "echo '### device nodes: boot, warm image, watchdog'; ls -l /dev | busybox grep -i -E 'boot|wbi|warm|snap|wdt|watchdog'; cat /proc/misc",
     "echo '### /proc and /sys'; ls /proc | busybox grep -v -E '^[0-9]+$'; ls /sys /sys/power /sys/module 2>&1; cat /sys/power/state 2>&1",
     "echo '### memory'; cat /proc/meminfo | busybox head -n 6",
+    # added after the first --check run (2026-12-13): the warm-boot controls, read only
+    "echo '### warm boot'; for f in /sys/power/*; do echo \"$f: $(cat $f 2>&1)\"; done; "
+    "for m in warm wbi_cmpr cmpr wdt; do ls /sys/module/$m/parameters 2>/dev/null | while read n; do "
+    "echo \"$m.$n = $(cat /sys/module/$m/parameters/$n 2>&1)\"; done; done; ls -l /proc/371/cwd /proc/1/cwd 2>&1",
     "echo '### END'",
 ]
 

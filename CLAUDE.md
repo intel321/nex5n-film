@@ -100,8 +100,8 @@ details in NOTES:
 the film name and `12/36` at the top left) and passes 57 checks under qemu with a mock libObj. In
 the real `im.elf` under qemu it finds libObj and its GRM functions. Next, each step needs the
 owner's OK:
-1. Zadig on `054C:0579` again, then a read-only `stage1_live.py --check` session (argv,
-   environment, process tree, tmpfs, applets, `/setting`).
+1. Done 2026-12-13: the read-only `--check` session (findings in NOTES, "how `im.elf` starts").
+   libusb is on `054C:0579` again, so the camera doesn't mount as a drive until it's removed.
 2. The first live test, through launch option A (RAM only) or B (`env.txt`, lasting). Run it with
    `NEX5N_LOG` on tmpfs to confirm the `0x59edef` offset.
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
