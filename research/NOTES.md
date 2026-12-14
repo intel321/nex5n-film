@@ -13,7 +13,10 @@ frame is a GRM bitmap, and all 17 `GRM_*` functions can be replaced by a library
 `im.elf` (Sony's loader supports `LD_PRELOAD`). The hook is designed: wrap
 `GRM_bitmapGetPhysicalAddress` at the frame call, and draw through `GRM_bitmapWriteLockBits`. The
 toolchain is proven offline under qemu. `init` reads `/setting/env.txt` into `im.elf`'s environment
-on a cold boot. Next: build the hook library, then a read-only live check before any launch test. As far as the search went,
+on a cold boot. **The hook library is built and passes its tests offline** (`research/hook/`,
+13 KB). Next:
+1. Zadig again (owner's OK), then a read-only session with `stage1_live.py --check`.
+2. Then the first live test, with the owner's OK: launch option A or B. As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -316,6 +319,43 @@ each run. [V] means read in the code; [I] means inferred.
   - The memory is uncached: write small areas, don't read back.
 - **Open:** format 1 or 7; the second show path `FUN_005ad024` (YUV composite); which screen
   algorithm is in use; the `gperm*` argument structures.
+
+### Stage 2: the hook library, built and tested offline (2026-12-13)
+
+`research/hook/`: see `README.md` (the hook) and `OVERLAY.md` (the renderer).
+- **`libnex5nhook.so`** is 13 KB stripped. `sh research/hook/build.sh` builds it in `nex5n-arm:1`;
+  the output goes to `research/tools/build/hook/`. It is ARMv6K soft-float with exactly two
+  `PT_LOAD`s. It needs only `libsonydl` and `libsonyc` and exports only
+  `GRM_bitmapGetPhysicalAddress`.
+- **What the hook does:**
+  1. Finds libObj's base once, with `dladdr` on the real function.
+  2. Treats a call as the frame call only if its return address is base `+ 0x59edef`.
+  3. Checks for format 1 or 7 and 640 × 480 (through the vtable: `+0x10` writes a pointer to
+     `{x, y, w, h}`, `+0x28` the format).
+  4. Try-locks (timeout 0), draws, unlocks, and returns the real result.
+- **Environment variables:** `NEX5N_OFF` (forward only), `NEX5N_FILM` (the name shown) and
+  `NEX5N_LOG` (a log file, bounded; it also logs the first 8 return addresses so the frame offset
+  can be checked live; keep it on tmpfs). `NEX5N_FRAME_RA` overrides the offset, for tests only.
+- **`overlay.c`** is 3.5 KB with no libc calls. It draws a strip of 35 mm film (sprocket holes,
+  black at alpha 9/15) at (8, 8) with the film name and `12/36` in a 1-bit DejaVu Sans Bold. The
+  `/36` is grey, and the counter turns amber when the roll is full. The strip is ≤14.2k pixels and
+  has a fixed width for a whole roll (it can't erase leftovers). It only writes, each pixel once.
+- **Proven under qemu, and rerun by the coordinator:**
+  - `research/hook/test/run.sh` passes 57 checks with a Thumb mock `libObj.so` whose calls go
+    through its PLT. The overlay is drawn only at the frame call; other call sites are left alone.
+    It handles formats 1/7, skips other formats and sizes, keeps stride padding untouched, skips
+    on a busy lock without waiting, balances lock/unlock over 300 frames, and honours `NEX5N_OFF`.
+  - In the real `im.elf`, the hook found libObj at the base qemu's `-strace` shows, and its GRM
+    functions there, before `im.elf` stopped at `/dev/uipc`.
+  - `research/hook/preview/run.sh` passes the renderer's write-once/no-read checks on 15 states.
+    Previews are in `research/tools/build/overlay/`; those over Sony's screen stay out of git.
+- **Open until it runs on the camera:**
+  - The `0x59edef` offset (the log shows it).
+  - Whether the frame is free to lock at that point (watch the `skip_lock` count).
+  - Which of format 1 or 7 is RGBA4444.
+  - What uncached writes cost on each frame.
+  - No redraw when the screen is idle.
+  - The strip covers Sony's top-left icons and turns opaque Sony screens into a see-through window.
 
 ### Stage 2 groundwork: toolchain, proven offline (2026-12-13)
 

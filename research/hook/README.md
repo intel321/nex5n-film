@@ -1,0 +1,98 @@
+# The im.elf hook (offline, firmware 1.00)
+
+`libnex5nhook.so` is preloaded into the camera program `im.elf`. It draws the film overlay
+(`overlay.h`, `overlay.c`) into each OSD frame just before GRM hands the frame to the display.
+Tested under qemu only: **it has not run on the camera.**
+
+| File | What |
+|---|---|
+| `nex5n_hook.c` | The hook: interposes `GRM_bitmapGetPhysicalAddress` |
+| `overlay.h`, `overlay.c`, `font/` | The renderer (another agent's work) |
+| `build.sh` | Builds `research/tools/build/hook/libnex5nhook.so` in `nex5n-arm:1` |
+| `test/run.sh` | Every offline proof: mock libObj, the real im.elf, ELF checks |
+| `test/mock_libobj.c` | A stand-in `libObj.so`: GRM wrappers, Bitmap vtables, two PLT call sites |
+| `test/t_grm.c` | Test program that drives the mock and checks the results |
+| `test/overlay_stub.c` | Used if `overlay.c` is missing: fills one small rectangle |
+| `test/to_png.py` | Frame dump (RGBA4444) to PNG, on magenta |
+
+    sh research/hook/build.sh          # ~3 s
+    sh research/hook/test/run.sh       # ~40 s; exit status = failed scenario groups
+
+## How it works
+
+libObj.so calls its own `GRM_*` exports through its PLT, so our `GRM_bitmapGetPhysicalAddress`
+wins. On each call:
+
+1. Call the real function (`dlsym(RTLD_NEXT)`, resolved in the constructor; re-resolved on the
+   call if that failed, and if it is still missing, the hook does the wrapper's job itself:
+   vtable slot `+0x30`, return 0).
+2. If the return address isn't `libObj base + 0x59edef` (the `blx` at `0x59edea` in
+   `FUN_0059edc2`, Thumb), return the real result. The base comes from `dladdr` on the real
+   function, once, in the constructor. libObj is the only object that spans that address, so this
+   is the same test as `dladdr(ra)` plus an offset compare, with one compare per call.
+3. The frame: format from vtable slot `+0x28` (an `int`, must be 1 or 7). The rectangle from
+   slot `+0x10`, which writes an `int16_t *` to `{x, y, w, h}` (must be 640 × 480). Row pixels
+   from `GRM_bitmapGetRowPixelCount` (640..4096).
+4. `GRM_bitmapWriteLockBits(bmp, 0, &bits)`: try only. -8 (busy) or anything else means skip.
+5. `nex5n_overlay_draw(bits, rowPixels, 640, 480, fmt, &state)`, then
+   `GRM_bitmapWriteUnlockBits(bmp)`. Return the real result.
+
+Read in libObj's code for this (objdump, 2026-12-13): the object's vptr points 8 bytes into the
+vtable symbol. So `BitmapImpl` (`0xdb4d84`) slots `+0x10/+0x1c/+0x28/+0x30/+0x44/+0x48` are
+`0x59c421/0x59c47d/0x59c665/0x59c67d/0x59c7d1/0x59c8d5`. WriteLockBits is a reader/writer lock:
+with timeout 0 it returns -8 if anyone holds it, and never waits. WriteUnlockBits signals a
+condition and an event; it doesn't wait. A `BitmapFrameBuffer`'s slot `+0x30` calls
+`GRM_bitmapGetPhysicalAddress` again for its inner bitmap, through the PLT. So the hook runs
+nested inside its own real call, with return address `libObj+0x59bf7f`, which isn't the frame.
+That is safe: the hook keeps no locks and no per-call state.
+
+Rules it keeps: no malloc, no locks held, no waiting, no libc in the frame path except the
+diagnostics. Counters are atomic (ARMv6K `ldrex/strex`, inlined). The total call count is a plain
+`++`, so it is approximate across threads. Built with `-fvisibility=hidden`, so only
+`GRM_bitmapGetPhysicalAddress` is exported.
+
+## Environment (read once, in the constructor)
+
+| Variable | Effect |
+|---|---|
+| `NEX5N_OFF` | Set to anything: forward only, never draw or lock |
+| `NEX5N_LOG` | File to append to (`-` = stderr). Logs one line at load (pid, libObj base, real addresses), the first 8 calls (return address as `libObj+offset`), frames #0–3 and every 256th, and the counters at exit. Each line opens, appends and closes the file. Unset: silent |
+| `NEX5N_FILM` | Film name for the overlay, upper-cased, up to 23 characters. Default `PORTRA 400`. The state is `{film, 0, 36}` |
+| `NEX5N_FRAME_RA` | **Test only.** Hex offset of the frame call's return address in libObj (default `59edef`). The mock's frame site can't sit at `0x59edef`; `run.sh` reads its offset with objdump |
+
+`getenv` works in the constructor: Sony's loader (NetBSD `ld.elf_so`) sets `environ` before it
+runs init functions. This was proven with im.elf and with the test program.
+
+## Proven under qemu (`test/run.sh`, 2026-12-13)
+
+- **Mock libObj** (Thumb, `--use-blx`, so its exports have odd values like libObj's). Both call
+  sites `bl GRM_bitmapGetPhysicalAddress@plt`. The frame site's return offset is `+0x587`.
+  - Hook on: the other site is left alone. The frame site gets the overlay: one try-lock with
+    timeout 0, one unlock, and the real physical address passes through. Format 7 is drawn.
+    Format 2, 720 × 480 and 640 × 240 are skipped before any lock. A stride of 704 is drawn,
+    with the row padding untouched. A forced -8 skips with no unlock. A lock held by someone
+    else gives -8 and is skipped with no wait. A FrameBuffer bitmap re-enters the hook and is
+    drawn once. 300 frames give 300 locks and 300 unlocks.
+  - `NEX5N_OFF=1`, the default offset (no match), and no hook: nothing changes.
+  - `NEX5N_FILM=tri-x 400` reaches the overlay (`film=TRI-X 400`, a different pixel count).
+  - The frame dump is at `research/tools/build/hook/frame_on.png`.
+- **Real im.elf**, hook preloaded. All libraries resolve (`LD_TRACE_LOADED_OBJECTS`). The
+  constructor runs and logs
+  `libObj=0x3f1da000 frame_ra=0x3f778def GetPhys=0x3f4e22a3 Lock=0x3f4e230b Unlock=0x3f4e2331 RowPix=0x3f4e21f9`.
+  These are base + `0x3082a3/0x30830b/0x308331/0x3081f9`, libObj's own symbols | 1. qemu
+  `-strace` shows libObj.so mapped at `0x3f1da000`. Then im.elf stops at `open /dev/uipc`, as
+  expected. With `NEX5N_OFF=1` the log line says `OFF frame_ra=0x0`.
+- **ELF:** about 15.7 KB (13.4 KB stripped) with `overlay.c`; 2 PT_LOADs; NEEDED only
+  `libsonydl.so` and `libsonyc.so`; no symbol versioning. `Tag_CPU_arch: v6K`, soft float, no
+  ARMv7 instructions. Imports: `close dladdr dlsym getenv getpid open write` (and `raise`, from
+  libgcc's divide-by-zero handler). All are in libsonyc or libsonydl.
+
+## Not proven (camera only)
+
+- That the frame call really returns to `libObj+0x59edef` (inferred from the `blx`). The first
+  8 logged calls show the real return addresses: check them on the first live run.
+- That the frame isn't already locked at that point. A steady `skip_lock` count would mean it
+  is (the `FUN_0059eeac` path).
+- Format 1 vs 7, and whether the OSD is RGBA4444 as the renderer assumes.
+- The cost of drawing into uncached `/dev/mem` memory on every frame.
+- With nothing changing on screen, no frame is sent and the overlay isn't redrawn (by design).

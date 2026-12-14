@@ -15,6 +15,8 @@ research/camera/<date>/live.txt (git-ignored).
 
     (none)    the survey: processes, /proc, /dev, open device files      -> live[-N].txt
     --maps    im.elf's memory map, uio0, /proc/iomem                     -> live-N.txt
+    --check   read-only answers for the launch plan (argv, environment,
+              process tree, tmpfs, applets, /setting, device nodes)    -> live-N.txt
     --dd      the two screen planes, as hex, with the camera's dd and od -> live-N.txt;
               turn back into bytes with research/od_to_bin.py
     --screen  the planes through service mode's memory read (fails on this camera)
@@ -107,6 +109,27 @@ def read_regions(camera):
         log(f"saved {name}: {size:,} bytes")
 
 
+# --check: read-only answers the launch plan needs (NOTES, "how im.elf starts"): the exact argv
+# and environment of im.elf and bootin, the process tree, tmpfs, the busybox applets (setsid?),
+# /setting, the warm-boot and watchdog device nodes. Lists and reads only.
+CHECK_COMMANDS = [
+    "echo '### START'",
+    "echo '### uname, cmdline'; uname -a; cat /proc/cmdline",
+    "echo '### filesystems'; cat /proc/filesystems",
+    "echo '### busybox applets'; busybox 2>&1 | busybox tail -n 12",
+    "echo '### shell'; echo pid $$; cat /proc/$$/stat; cat /proc/$PPID/stat; sh -c \"trap '' HUP; echo trap-ok\"",
+    "echo '### process tree (pid comm state ppid)'; for p in /proc/[0-9]*; do busybox cut -d' ' -f1-4 $p/stat 2>/dev/null; done",
+    "echo '### im.elf argv and environment'; f=; for p in /proc/[0-9]*; do [ -z \"$f\" ] && grep -q libObj $p/maps 2>/dev/null && { echo \"== ${p#/proc/}\"; busybox od -c $p/cmdline; busybox od -c $p/environ; f=1; }; done",
+    "echo '### bootin argv and environment'; for p in /proc/[0-9]*; do grep -q bootin $p/cmdline 2>/dev/null && { echo \"== ${p#/proc/}\"; busybox od -c $p/cmdline; busybox od -c $p/environ; }; done",
+    "echo '### mounts, space'; cat /proc/mounts; busybox df",
+    "echo '### /setting'; ls -la /setting /setting/mode /setting/sen 2>&1",
+    "echo '### LeakTracer'; ls -l /usr/lib/LeakTracer.so 2>&1",
+    "echo '### device nodes: boot, warm image, watchdog'; ls -l /dev | busybox grep -i -E 'boot|wbi|warm|snap|wdt|watchdog'; cat /proc/misc",
+    "echo '### /proc and /sys'; ls /proc | busybox grep -v -E '^[0-9]+$'; ls /sys /sys/power /sys/module 2>&1; cat /sys/power/state 2>&1",
+    "echo '### memory'; cat /proc/meminfo | busybox head -n 6",
+    "echo '### END'",
+]
+
 # --dd: service mode's memory read fails even on the boot ROM (2026-12-13), so read the two
 # 640 x 480 x 2 candidate planes with the camera's own tools: `busybox dd` from /dev/mem (it has
 # large-file support) printed by `busybox od -X` (lines of repeats collapse to "*"). Read only.
@@ -185,7 +208,8 @@ def session(camera):
     if "--dd" in sys.argv:
         data = run_terminal(backend, DD_COMMANDS, path, timeout=900, end=b"### DUMPDONE", need=1)
     else:
-        data = run_terminal(backend, MAPS_COMMANDS if "--maps" in sys.argv else COMMANDS, path)
+        cmds = MAPS_COMMANDS if "--maps" in sys.argv else CHECK_COMMANDS if "--check" in sys.argv else COMMANDS
+        data = run_terminal(backend, cmds, path)
     log(f"saved {os.path.basename(path)}: {len(data):,} bytes" + ("" if data.count(b"### END") >= 2 else " (no END marker: cut short)"))
 
 

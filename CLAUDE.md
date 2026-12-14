@@ -96,7 +96,14 @@ details in NOTES:
   (risky: dark screen → battery pull); (B) lasting, `/setting/mode/dmode` + `/setting/env.txt`,
   then a cold boot. A normal power-on resumes a RAM snapshot. Both need the owner's OK.
 
-Next: write the hook library, test it under qemu, and plan a read-only live check.
+**The hook library is built** (`research/hook/`, `libnex5nhook.so`, 13 KB; a strip of film with
+the film name and `12/36` at the top left) and passes 57 checks under qemu with a mock libObj. In
+the real `im.elf` under qemu it finds libObj and its GRM functions. Next, each step needs the
+owner's OK:
+1. Zadig on `054C:0579` again, then a read-only `stage1_live.py --check` session (argv,
+   environment, process tree, tmpfs, applets, `/setting`).
+2. The first live test, through launch option A (RAM only) or B (`env.txt`, lasting). Run it with
+   `NEX5N_LOG` on tmpfs to confirm the `0x59edef` offset.
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
 **The libusb driver is off the camera's mass-storage mode** (it mounts as `D:`). Service mode will
 need Zadig again.
