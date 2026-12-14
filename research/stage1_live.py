@@ -189,7 +189,18 @@ STATUS_COMMANDS = [
     "echo '### START'",
     "echo '### roll'; cat /setting/nex5n.roll; cat /proc/uptime",
     "echo '### hook log'; busybox grep -E 'load|photo|roll|re-armed' /tmp/nex5n.log | busybox tail -n 12",
+    "echo '### key log lines'; busybox grep -c '^' /tmp/nex5n-keys.log; busybox grep -c 'ev=0x15' /tmp/nex5n-keys.log; busybox grep 'log full' /tmp/nex5n-keys.log",
     "echo '### key log'; busybox grep -v -E ' real | load ' /tmp/nex5n-keys.log | busybox tail -n 60",
+    "echo '### END'",
+]
+
+
+# --keys: read only, the key probe's lines from this boot (after its last load line), without the
+# idle noise (0x11012006, 0x1101400x)
+KEYS_COMMANDS = [
+    "echo '### START'",
+    "F=/tmp/nex5n-keys.log; N=$(busybox grep -n 'key. load' $F | busybox tail -n 1 | busybox cut -d: -f1); "
+    "echo \"### keys from line $N\"; busybox tail -n +$N $F | busybox grep -v -E 'ev=0x1101(2006|400)| real '",
     "echo '### END'",
 ]
 
@@ -242,14 +253,19 @@ def install_commands():
         # gzip plus cat (no shell line editing) keeps the send to ~20 s; the camera has no stty,
         # so echo stays on. The decoder lines are under 1,000 characters (see below).
         cmds += [
-            f"rm -f {part} /tmp/{name}.gz /tmp/{name}.sh; echo '### sending {name}'; cat > /tmp/{name}.sh",
+            # the console holds 4 KB of unread input: lines typed while the camera still decodes
+            # the file before were dropped (2026-12-13, a bell for each lost character). So wait
+            # until the shell has reached this line: '### ready'' x' prints "### ready x", which
+            # the typed line doesn't contain.
+            f"rm -f {part} /tmp/{name}.gz /tmp/{name}.sh; echo '### sending {name}'; echo '### ready'' {name}'; cat > /tmp/{name}.sh",
+            ("wait", f"### ready {name}"),
             *body,
             "\x04",                                        # Ctrl-D at a line start: cat ends
             f"sh /tmp/{name}.sh > /tmp/{name}.gz; busybox gunzip -c /tmp/{name}.gz > {part}; "
             f"rm -f /tmp/{name}.sh /tmp/{name}.gz; ls -l {part}; busybox md5sum {part}",
         ]
         guards.append(f"{m(part)} && echo STEP-MD5-OK-{name} && "
-                      f"LD_PRELOAD={part} NEX5N_LOG=- /bin/busybox true 2>&1 | busybox grep '{marker}' && echo STEP-LOAD-OK-{name}")
+                      f"LD_PRELOAD={part} NEX5N_LOG=- NEX5N_PROBE_LOG=- /bin/busybox true 2>&1 | busybox grep '{marker}' && echo STEP-LOAD-OK-{name}")
         # a running im.elf may have the old library mapped: copy beside it and rename over it, so
         # the old file lives on for that process (overwriting in place would change its code)
         copies.append(f"busybox cp {part} /setting/{name}.new && busybox mv /setting/{name}.new /setting/{name}.so && "
@@ -257,7 +273,8 @@ def install_commands():
     # Lines stay well under 1,000 characters: the console cut a 1,221-character line (2026-12-13),
     # so a Ctrl-D landed mid-line and cat never ended. Each step is its own short line, guarded by
     # a marker file the step before leaves.
-    cmds.append("echo '### checks and install'; rm -f /tmp/nex5n.ok*")
+    cmds += ["echo '### decoded'' all'", ("wait", "### decoded all"),
+             "echo '### checks and install'; rm -f /tmp/nex5n.ok*"]
     # the roll file is created here, once (a reinstall keeps the roll), and only ever rewritten in
     # place by the hook. Without --probe the probe goes.
     steps = guards + copies + [
@@ -359,6 +376,11 @@ def run_terminal(backend, commands, path, timeout=240, end=b"### END", need=2):
                         break
                 time.sleep(0.5)
             for c in rest:
+                if isinstance(c, tuple):            # ("wait", marker): until the camera prints it
+                    t0, m = time.time(), c[1].encode("latin1")
+                    while time.time() - t0 < 180 and m not in out:
+                        time.sleep(0.2)
+                    continue
                 ours.sendall((c + "\n").encode("latin1"))
                 time.sleep(0.5)
         except OSError:
@@ -422,6 +444,8 @@ def session(camera):
             cmds = roll_commands()
         elif "--status" in sys.argv:
             cmds = STATUS_COMMANDS
+        elif "--keys" in sys.argv:
+            cmds = KEYS_COMMANDS
         elif "--reboot" in sys.argv:
             run_terminal(backend, REBOOT_COMMANDS, path, timeout=60, end=b"### NO END")
             log(f"saved {os.path.basename(path)} (the camera restarted)")

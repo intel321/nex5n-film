@@ -159,6 +159,42 @@ waits for a key-press hook point.
   rolls; every photo is counted once, in order, and the file agrees with the log. With the claim
   broken on purpose, 1s fails. Frame dumps: `shelf_open.png`, `shelf_24.png`.
 
+## Keys and the film shelf (2026-12-13)
+
+The key probe (`keyprobe/`) ran on the camera (`live-50.txt`). Every key reaches the app through
+libObj's `AbstractUtilityManager::pushEvent(Event *)` as id `0x15GGKKKA`, with `A` = 2 for a
+press, 1 for a release and 4 for a repeat. The keys seen:
+
+| Key | Code | Key | Code |
+|---|---|---|---|
+| shutter, half-press | `0x1501001_` | MENU | `0x1501007_` |
+| shutter, full press | `0x1501003_` | arrows: up, down, right, left | `0x1501009_`, `0x150100a_`, `0x150100b_`, `0x150100c_` |
+| centre | `0x1501008_` | lower-right soft key | `0x150100d_` |
+
+- PLAY never came this way.
+- On the shooting screen, the lower-right soft key opens Sony's Help Guide.
+
+The hook wraps `pushEvent` too:
+
+- **Opening the shelf:** a press of the lower-right soft key is held until its release. Released
+  within `NEX5N_HOLD_MS` (800), the press and then the release go on to Sony, so a short press
+  works as before. Held longer, both are dropped and the shelf opens.
+- **While it's open:**
+  - Up/down and the wheel move through the films.
+  - Left/right pick a roll of 24 or 36.
+  - The centre loads the roll.
+  - MENU or the soft key closes it.
+  - The shutter closes it and still goes on to Sony.
+  - Every other key goes on to Sony.
+- **Dropped events:** freed with `Event::~Event` and then `operator delete`, as InputService's own
+  error path frees them.
+- **Redrawing:** the key thread redraws the shelf at once into the last plane shown, because Sony
+  only redraws when something of its own changes.
+- **Off switches:** `NEX5N_KEYS=0`, `NEX5N_OFF` or a disarmed boot pass every key through untouched.
+
+Tests 1t–1w cover a short press, a long press with the shelf's keys and OK, the shutter, a key
+arriving during the hold, and all keys passing when off.
+
 ## Still open
 
 - What uncached writes cost on each frame (the camera feels normal).

@@ -8,6 +8,8 @@
  *                   drawn frames, and takes one NEX5N_TEST_KEYS key after each)
  *     write:TEXT    TEXT + newline into $NEX5N_ROLL (a roll changed from service mode)
  *     many:N:FIRST  N photos, ms:/DCIM/104MSDCF/DSC0FIRST.JPG onwards
+ *     key:HEX       a key event through pushEvent (e.g. key:150100d2, DELETE press)
+ * Prints "t_count: keys forwarded: ID ... | dropped N" at the end.
  *     dump:FILE     the last frame (640 x 480 RGBA4444) into FILE
  *     stress:N:FIRST  N photos (JPG + ARW each, ms:/DCIM/105MSDCF/DSC0FIRST.* onwards), one per
  *                   frame, while a second thread draws frames as fast as it can (so it takes the
@@ -69,6 +71,9 @@ static void stress_draw(void)
 }
 long mock_photo_done(const char *path, int err);
 int mock_photo_calls(void);
+void mock_key(unsigned id);
+void mock_key_report(char *buf, int cap);
+int mock_key_dropped(void);
 
 int main(int argc, char **argv)
 {
@@ -83,6 +88,8 @@ int main(int argc, char **argv)
             for (k = 0; k < n; k++)
                 if (mock_frame_site(b) != 0x859bf000u)
                     bad++;
+        } else if (!strncmp(a, "key:", 4)) {
+            mock_key((unsigned)strtoul(a + 4, 0, 16));
         } else if (!strncmp(a, "many:", 5)) {
             int n = atoi(a + 5), first = atoi(strchr(a + 5, ':') + 1), k;
             char path[40];
@@ -150,6 +157,13 @@ int main(int argc, char **argv)
                 bad++;
             calls++;
         }
+    }
+    {
+        static char kb[800];
+        mock_key_report(kb, sizeof kb);
+        printf("t_count: keys forwarded: %s| dropped %d\n", kb, mock_key_dropped());
+        if (kb[0] == '!')
+            bad++;
     }
     printf("t_count: %d photo callbacks, %d reached the real one, %d wrong results\n", calls,
            mock_photo_calls(), bad);

@@ -30,6 +30,8 @@
  *                   leave its allocation alone). Read at load, at each photo and every 64 drawn
  *                   frames, so a roll loaded from service mode is taken. Its film wins over
  *                   NEX5N_FILM.
+ *   NEX5N_HOLD_MS   how long the lower-right soft key (DELETE) must be held to open the film
+ *                   shelf, in ms (default 800). NEX5N_KEYS=0: leave every key alone.
  *   NEX5N_MEM       TEST ONLY: file standing in for /dev/mem (the direct path below)
  *   NEX5N_FRAME_RA  TEST ONLY: hex offset of the frame call's return address in libObj.so
  *                   (default 59edef). The mock libObj in test/ can't put its call site there.
@@ -68,6 +70,7 @@
 #define KERNEL_O_SYNC 010000                        /* 2.6.29 ARM: uncached /dev/mem mapping */
 static const uint32_t plane_phys[2] = { 0x85929000u, 0x859bf000u };
 static uint16_t *volatile plane_map[2];
+static volatile uint32_t shown_phys;        /* the plane last drawn on, for the key thread */
 static int mem_fd = -1;
 static const char *mem_path = "/dev/mem";
 
@@ -711,6 +714,180 @@ EXPORT long _ZNK10MprMonCtrl16ConPutWriteStillEPN5MprIf13Cb_WriteStillE(long sel
     return r;
 }
 
+/* ---- keys (camera, 2026-12-13, research/hook/keyprobe): every key reaches the app through
+ * libObj's AbstractUtilityManager::pushEvent(Event *), called through libObj's PLT on
+ * InputService's thread. The Event's id is at +4: 0x15GGKKKA, A = 2 press, 1 release, 4 repeat
+ * (arrows only). PLAY never comes this way. The Event belongs to whoever has it: forwarded, the
+ * app's queue frees it; dropped, we free it as InputService's own error path does
+ * (Event::~Event, then operator delete). Never wait here: InputService holds a semaphore.
+ *
+ * Closed shelf: everything goes on to Sony, except a press of the lower-right soft key (DELETE),
+ * which is held until its release. Released within NEX5N_HOLD_MS: the press, then the release go
+ * on (a short press works as before, a moment late). Held longer: both dropped, the shelf opens.
+ * Open shelf: up/down and the wheel move, left/right pick 24/36, the centre loads the roll,
+ * MENU or DELETE close it; their events are dropped. The shutter (half or full) closes it and goes
+ * on to Sony, as does every other key (POWER, MOVIE, ...). ---- */
+#define PUSH_SYM "_ZN22AbstractUtilityManager9pushEventEP5Event"
+enum {
+    EV_S1 = 0x15010010, EV_S1B = 0x15010020, EV_S2 = 0x15010030, EV_MENU = 0x15010070,
+    EV_ENTER = 0x15010080, EV_UP = 0x15010090, EV_DOWN = 0x150100a0, EV_RIGHT = 0x150100b0,
+    EV_LEFT = 0x150100c0, EV_DELETE = 0x150100d0, EV_WHEEL_R = 0x15070070, EV_WHEEL_L = 0x15070080,
+};
+typedef void (*push_fn)(void *, void *);
+typedef void (*evfree_fn)(void *);
+static push_fn real_push;
+static evfree_fn ev_dtor, op_delete;
+static int keys_on;                         /* the constructor: on, armed, all three found */
+static unsigned hold_ms = 800;
+static void *held_ev, *held_self;           /* a DELETE press waiting for its release */
+static unsigned held_t;
+static uint32_t swallow;                    /* drop the next release of this key (it closed the
+                                             * shelf, whose press we kept from Sony) */
+static unsigned keys_used;
+
+static long sys2(long nr, long a, long b)
+{
+    register long r0 __asm__("r0") = a;
+    register long r1 __asm__("r1") = b;
+    register long r7 __asm__("r7") = nr;
+    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r7) : "memory");
+    return r0;
+}
+
+static unsigned now_ms(void)
+{
+    long ts[2] = { 0, 0 };
+    sys2(263, 1, (long)ts);                     /* clock_gettime(CLOCK_MONOTONIC) */
+    return (unsigned)ts[0] * 1000u + (unsigned)ts[1] / 1000000u;
+}
+
+static void ev_free(void *ev)
+{
+    ev_dtor(ev);
+    op_delete(ev);
+}
+
+/* the key thread: show the shelf's change now, in the plane last shown (Sony redraws only when
+ * something of its own changes). Drawing races the frame thread's at worst for one frame. */
+static void redraw_now(void)
+{
+    struct nex5n_overlay_state o;
+    uint32_t phys = shown_phys;
+    uint16_t *bits;
+    int i, open = sh_open;
+    for (i = 0; i < 2 && phys != plane_phys[i]; i++)
+        ;
+    if (i == 2 || !(bits = plane_map[i]))
+        return;                                 /* only planes the frame thread already mapped */
+    o = ov;
+    o.shelf_sel = sh_sel;
+    o.shelf_roll = sh_roll;
+    o.shelf_n = open ? NEX5N_FILMS : 0;
+    o.clear = !open;                            /* closing: take the panel off */
+    nex5n_overlay_draw(bits, FRAME_W, FRAME_W, FRAME_H, 1, &o);
+}
+
+static void key_log(const char *what, uint32_t id, unsigned dt)
+{
+    struct line l;
+    if (!log_path)
+        return;
+    l.n = 0;
+    put_s(&l, "[nex5n] key ");
+    put_s(&l, what);
+    put_s(&l, " ev=");
+    put_x(&l, id);
+    if (dt)
+        put_kv(&l, " held_ms=", (int)dt);
+    put_kv(&l, " sel=", sh_sel);
+    put_kv(&l, " roll=", sh_roll);
+    log_line(&l);
+}
+
+/* 1: the event was kept (held or dropped); 0: the caller forwards it */
+static int key_event(void *self, void *ev, uint32_t id)
+{
+    uint32_t base = id & ~0xfu, act = id & 0xfu;
+    int k;
+
+    if (held_ev) {
+        void *h = held_ev;
+        held_ev = 0;
+        if (base == EV_DELETE && act == 1) {
+            unsigned dt = now_ms() - held_t;
+            if (dt >= hold_ms && !sh_open && shelf_key(NEX5N_KEY_OPEN)) {
+                ev_free(h);
+                ev_free(ev);
+                keys_used += 2;
+                key_log("long press: shelf open", id, dt ? dt : 1);
+                redraw_now();
+                return 1;
+            }
+            real_push(held_self, h);            /* a short press: the press, then (caller) the release */
+            return 0;
+        }
+        real_push(held_self, h);                /* another key came first: it was a short press */
+    }
+    if (sh_open) {
+        switch (base) {
+        case EV_UP: case EV_WHEEL_L: k = NEX5N_KEY_UP; break;
+        case EV_DOWN: case EV_WHEEL_R: k = NEX5N_KEY_DOWN; break;
+        case EV_LEFT: k = NEX5N_KEY_LEFT; break;
+        case EV_RIGHT: k = NEX5N_KEY_RIGHT; break;
+        case EV_ENTER: k = NEX5N_KEY_OK; break;
+        case EV_MENU: case EV_DELETE: k = NEX5N_KEY_BACK; break;
+        case EV_S1: case EV_S1B: case EV_S2:
+            shelf_key(NEX5N_KEY_BACK);          /* shooting always wins */
+            key_log("shutter: shelf closed", id, 0);
+            redraw_now();
+            return 0;
+        default:
+            return 0;                           /* POWER, MOVIE, lens, USB, ...: Sony's */
+        }
+        if (act == 2 || act == 4 || base == EV_WHEEL_R || base == EV_WHEEL_L) {
+            shelf_key(k);
+            if (!sh_open) {
+                swallow = base;                 /* its release comes after the shelf closed */
+                key_log(k == NEX5N_KEY_OK ? "ok: roll loaded" : "back: shelf closed", id, 0);
+            }
+            redraw_now();
+        }
+        ev_free(ev);
+        keys_used++;
+        return 1;
+    }
+    if (swallow && base == swallow && act == 1) {
+        swallow = 0;
+        ev_free(ev);
+        keys_used++;
+        return 1;
+    }
+    if (base == EV_DELETE && act == 2 && frame_ra) {
+        held_ev = ev;                           /* a long press? its release decides */
+        held_self = self;
+        held_t = now_ms();
+        return 1;
+    }
+    return 0;
+}
+
+EXPORT void _ZN22AbstractUtilityManager9pushEventEP5Event(void *self, void *ev)
+{
+    push_fn real = real_push;
+    uint32_t id;
+    if (!real)
+        real = real_push = (push_fn)dlsym(RTLD_NEXT, PUSH_SYM);
+    if (!real)
+        return;                                 /* can't happen: the real one is what calls us */
+    if (!keys_on || !ev || !enabled) {
+        real(self, ev);
+        return;
+    }
+    id = *(const uint32_t *)((const char *)ev + 4);
+    if ((id >> 24) != 0x15 || !key_event(self, ev, id))
+        real(self, ev);
+}
+
 __attribute__((constructor)) static void nex5n_init(void)
 {
     const char *v;
@@ -779,6 +956,19 @@ __attribute__((constructor)) static void nex5n_init(void)
         }
     }
 
+    real_push = (push_fn)dlsym(RTLD_NEXT, PUSH_SYM);
+    if (obj_base && enabled && frame_ra && !((v = getenv("NEX5N_KEYS")) && v[0] == '0')) {
+        ev_dtor = (evfree_fn)dlsym(RTLD_DEFAULT, "_ZN5EventD1Ev");
+        op_delete = (evfree_fn)dlsym(RTLD_DEFAULT, "_ZdlPv");
+        keys_on = real_push && ev_dtor && op_delete;
+        if ((v = getenv("NEX5N_HOLD_MS")) && *v) {
+            unsigned h = 0;
+            while (*v >= '0' && *v <= '9')
+                h = h * 10 + (unsigned)(*v++ - '0');
+            hold_ms = h;
+        }
+    }
+
     if (!log_path)
         return;
     put_kv(&l, "[nex5n] load pid=", (int)getpid());
@@ -803,6 +993,7 @@ __attribute__((constructor)) static void nex5n_init(void)
     put_kv(&l, " frame=", ov.frame);
     put_kv(&l, "/", ov.frames_per_roll);
     put_s(&l, real_done ? " counter" : " (no libmpr: no counter)");
+    put_s(&l, keys_on ? " keys" : " (no keys)");
     log_line(&l);
 }
 
@@ -852,6 +1043,8 @@ static void on_frame(void *bmp, uint32_t physv)
             why = SK_DRAW;
         else
             __sync_fetch_and_add(&n.direct, 1);
+        if (fmt == 1)
+            shown_phys = physv;
         goto out;
     }
     if (rc != 0 || !bits) {

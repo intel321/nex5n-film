@@ -330,6 +330,65 @@ python3 $T/to_png.py /r/tmp/1n-24.raw /out/shelf_24.png
 python3 $T/to_png.py /r/tmp/1n-loaded.raw /out/shelf_loaded.png
 echo "wrote shelf_open.png (TRI-X 400, through the hook), shelf_24.png, shelf_loaded.png (the clearing frame)"
 
+step "1t. keys: a short soft-key press goes on (press, then release); other keys untouched"
+roll "3 36 1020300 PORTRA 400"
+KF() { grep 'keys forwarded' "$1" | sed 's/.*keys forwarded: //'; }
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_HOLD_MS=100000 -E NEX5N_LOG=- /tmp/t/t_count \
+  key:15010092 key:15010091 key:150100d2 key:11012006 key:150100d1 key:15010012 key:15010011 > /tmp/1t.out 2>&1
+expect 0 $? "forwarded, nothing freed twice"
+echo "forwarded: $(KF /tmp/1t.out)"
+[ "$(KF /tmp/1t.out)" = "15010092 15010091 11012006 150100d2 150100d1 15010012 15010011 | dropped 0" ]
+expect 0 $? "DELETE press held until its release, then press + release; the rest in order"
+grep -q 'counter keys' /tmp/1t.out; expect 0 $? "load line says keys"
+
+step "1u. keys: a long press opens the shelf; its keys are kept from Sony; OK loads the roll"
+roll "3 36 1020300 PORTRA 400"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_HOLD_MS=0 -E NEX5N_LOG=- /tmp/t/t_count \
+  key:150100d2 key:150100d1 key:150100a2 key:150100a1 key:150100a2 key:150100a4 key:150100a1 \
+  key:15070070 key:15010092 key:15010091 key:150100c2 key:150100c1 key:15010082 key:15010081 \
+  key:15010092 key:15010091 $D/DSC00301.JPG > /tmp/1u.out 2>&1
+expect 0 $? "forwarded, freed once each"
+grep -E 'nex5n\] (key|roll loaded|photo)' /tmp/1u.out
+echo "forwarded: $(KF /tmp/1u.out); roll file: $(got)"
+[ "$(KF /tmp/1u.out)" = "15010092 15010091 | dropped 14" ]; expect 0 $? "14 shelf events dropped; UP after closing goes on"
+python3 - /hook/films.h "$(got)" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+blob = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', src.split("nex5n_film_names[] =")[1].split(";")[0]))
+pool = blob.replace("\\0", "\0")
+offs = [int(x) for x in re.findall(r'\{\s*(\d+),', src.split("nex5n_films[NEX5N_FILMS] =")[1])]
+names = [pool[o:pool.index("\0", o)] for o in offs]
+got = sys.argv[2]
+print("films in table:", len(names))
+i = names.index("PORTRA 400") if "PORTRA 400" in names else -1
+# down, down, down's repeat, wheel right, up: +4 -1 = +3
+want = names[(i + 3) % len(names)] if i >= 0 else "?"
+print("expected film:", want, "| file:", got)
+sys.exit(0 if got == f"1 24 1020301 {want}" else 1)
+PY
+expect 0 $? "film 3 down from PORTRA 400, roll of 24, the next photo is 1"
+
+step "1v. keys: the shutter closes the shelf and still reaches Sony"
+roll "3 36 1020300 PORTRA 400"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_HOLD_MS=0 -E NEX5N_LOG=- /tmp/t/t_count \
+  key:150100d2 key:150100d1 key:150100a2 key:15010012 key:15010011 key:150100a1 key:15010032 > /tmp/1v.out 2>&1
+expect 0 $? "forwarded"
+echo "forwarded: $(KF /tmp/1v.out); roll file: $(got)"
+[ "$(KF /tmp/1v.out)" = "15010012 15010011 150100a1 15010032 | dropped 3" ] && [ "$(got)" = "3 36 1020300 PORTRA 400" ]
+expect 0 $? "S1 forwarded, roll unchanged (DOWN's release after closing goes on: harmless)"
+
+step "1w. keys: another key during the hold sends the press first; off, disarmed or NEX5N_KEYS=0 pass all"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_HOLD_MS=0 -E NEX5N_LOG=- /tmp/t/t_count \
+  key:150100d2 key:15010092 key:150100d1 key:15010091 > /tmp/1w.out 2>&1
+[ "$(KF /tmp/1w.out)" = "150100d2 15010092 150100d1 15010091 | dropped 0" ]; expect 0 $? "press, UP, release, UP release"
+SEQ="key:150100d2 key:150100d1 key:150100a2 key:150100a1"
+for opt in "-E NEX5N_OFF=1" "-E NEX5N_ARM=/tmp/arm-none" "-E NEX5N_KEYS=0"; do
+  $Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_HOLD_MS=0 $opt -E NEX5N_LOG=- /tmp/t/t_count $SEQ > /tmp/1w2.out 2>&1
+  [ "$(KF /tmp/1w2.out)" = "150100d2 150100d1 150100a2 150100a1 | dropped 0" ]; expect 0 $? "$opt: all forwarded as they came"
+done
+$Q $M -E NEX5N_ROLL=$J /tmp/t/t_count $SEQ > /tmp/1w3.out 2>&1
+[ "$(KF /tmp/1w3.out)" = "150100d2 150100d1 150100a2 150100a1 | dropped 0" ]; expect 0 $? "no hook: same"
+
 step "1h. a program without libObj (busybox): loads, stays silent with a log file"
 rm -f /r/tmp/nex5n-bb.log
 $Q $P -E NEX5N_LOG=/tmp/nex5n-bb.log /bin/busybox true; expect 0 $? "busybox runs with the hook"

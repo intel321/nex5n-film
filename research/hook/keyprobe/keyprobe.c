@@ -237,9 +237,12 @@ static void put_ms(struct line *l)
 
 /* ---- events ---- */
 
+/* keys (0x15......) and touch (0x11013001). The rest of group 0x1101 is not: on the camera
+ * (2026-12-13) 0x11012006 and 0x11014001/2 came several times a second while idle and filled the
+ * log within minutes of boot, so they get only the first calls per site, like other events. */
 static int keylike(uint32_t id)
 {
-    return (id >> 24) == 0x15 || (id >> 16) == 0x1101;
+    return (id >> 24) == 0x15 || id == 0x11013001;
 }
 
 static uint32_t ev_id(long ev)

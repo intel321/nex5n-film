@@ -249,3 +249,45 @@ long mock_photo_done(const char *path, int err)
 }
 
 int mock_photo_calls(void) { return done_calls; }
+
+/* ---- keys: AbstractUtilityManager::pushEvent(Event *), as InputService calls it (through the
+ * PLT); the Event's id at +4. Forwarded events are recorded in order and freed, as the app's
+ * queue would; Event::~Event and operator delete count what the hook drops. ---- */
+#include <stdlib.h>
+static unsigned fwd[64];
+static int nfwd, ndtor, ndel, bad_self;
+
+void _ZN22AbstractUtilityManager9pushEventEP5Event(void *self, void *ev)
+{
+    if (self != (void *)0x6000)
+        bad_self++;
+    if (nfwd < 64)
+        fwd[nfwd++] = ((unsigned *)ev)[1];
+    free(ev);
+}
+
+void _ZN5EventD1Ev(void *ev) { ndtor++; ((unsigned *)ev)[1] = 0xdead; }
+void _ZdlPv(void *p) { ndel++; free(p); }
+
+void mock_key(unsigned id)
+{
+    unsigned *ev = malloc(16);
+    ev[0] = 0; ev[1] = id; ev[2] = 0x104; ev[3] = 0;
+    _ZN22AbstractUtilityManager9pushEventEP5Event((void *)0x6000, ev);
+}
+
+/* "id id ...|dropped=N" into buf */
+void mock_key_report(char *buf, int cap)
+{
+    static const char hx[] = "0123456789abcdef";
+    int i, k, n = 0;
+    for (i = 0; i < nfwd && n < cap - 12; i++) {
+        for (k = 28; k >= 0; k -= 4)
+            buf[n++] = hx[(fwd[i] >> k) & 15];
+        buf[n++] = ' ';
+    }
+    buf[n] = 0;
+    if (ndtor != ndel || bad_self)
+        buf[0] = '!';                           /* a mismatch: the test fails */
+}
+int mock_key_dropped(void) { return ndel; }
