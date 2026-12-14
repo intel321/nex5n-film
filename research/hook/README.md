@@ -58,9 +58,9 @@ diagnostics. Counters are atomic (ARMv6K `ldrex/strex`, inlined). The total call
 | Variable | Effect |
 |---|---|
 | `NEX5N_OFF` | Set to anything: forward only, never draw or lock |
-| `NEX5N_LOG` | File to append to (`-` = stderr). Logs one line at load (pid, libObj base, real addresses), the first 8 calls (return address as `libObj+offset`), frames #0–3 and every 256th, and the counters at exit. Each line opens, appends and closes the file. Unset: silent |
+| `NEX5N_LOG` | File to append to (`-` = stderr). Logs one line at load (pid, libObj base, real addresses), the first 8 calls (return address as `libObj+offset`), frames #0–3 and every 256th, each photo, each roll loaded, and the counters at exit. Each line opens, appends and closes the file. At most 2000 lines per process; at `im.elf`'s start (a cold boot) the last log moves to `NEX5N_LOG.1`, because the camera's `/tmp` is flash and survives restarts. Unset: silent |
 | `NEX5N_FILM` | Film name for the overlay, upper-cased, up to 23 characters. Default `PORTRA 400`. The state is `{film, 0, 36}` |
-| `NEX5N_ROLL` | The roll file, `frame roll lastkey FILM` padded to 64 bytes (the installer creates it). Read at load, at each photo and every 512 drawn frames; rewritten in place after each photo, never created or resized. Its film wins over `NEX5N_FILM` |
+| `NEX5N_ROLL` | The roll file, `frame roll lastkey FILM` padded to 64 bytes (the installer creates it). Read at load, at each photo and every 64 drawn frames; rewritten in place after each photo, never created or resized. Its film wins over `NEX5N_FILM` |
 | `NEX5N_ARM` | One-shot arm file: deleted at load (unset or missing: forward only), written back after 300 drawn frames |
 | `NEX5N_FRAME_RA` | **Test only.** Hex offset of the frame call's return address in libObj (default `59edef`). The mock's frame site can't sit at `0x59edef`; `run.sh` reads its offset with objdump |
 
@@ -115,6 +115,11 @@ written and carrying its path (`ms:/DCIM/102MSDCF/DSC00287.JPG`). `MprIf::WriteS
 strip counted up. Each photo gave one `[nex5n] photo` line: 6 in all, `DSC00290`–`DSC00295`, with
 consecutive keys. The roll file then read `6 36 1020295 PORTRA 400`. Uptime ran on through the
 power-off (268 s at the check), so the camera kept running rather than resuming an old snapshot.
+
+The owner then loaded `--roll "TRI-X 400" 24`. The next shot read `TRI-X 400 1/24`
+(`roll loaded at=photo`). The strip hadn't changed before that shot: the hook re-read the roll file
+only every 512 drawn frames, and the screen redraws only when something on it changes. It is 64
+frames now.
 
 Not yet tested: RAW + JPEG and burst.
 

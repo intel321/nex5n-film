@@ -597,7 +597,10 @@ Mount the libraries read-only, e.g.
   owner shot through a power-off and on: "it counted up". The log has one line per file,
   `DSC00290`–`DSC00295` (6 files), and the roll file reads `6 36 1020295 PORTRA 400`.
   - **`/tmp` is flash:** it is `nflasha7` (FAT, shared with `/log`, 9.7 MB free), so the hook's log
-    survives restarts and grows by about a line a photo. It needs a size cap.
+    survives restarts and grows by about a line a photo. The next build caps it at 2000 lines per
+    boot and moves the last boot's log to `.1`.
+  - **`--roll "TRI-X 400" 24`:** the next shot read `TRI-X 400 1/24`. The strip only changed at
+    that shot, because the re-read came every 512 drawn frames; it is 64 now.
 
 ## Sources
 
