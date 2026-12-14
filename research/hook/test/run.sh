@@ -168,16 +168,16 @@ grep -q 'film=TRI-X 400 frame=34/36 counter' /tmp/1k.out; expect 0 $? "load line
 echo "roll file: $(got) ($(wc -c < /r$J) bytes)"
 [ "$(got)" = "36 36 1020103 TRI-X 400" ]; expect 0 $? "same key as the roll's last skipped; stops at 36"
 
-step "1l. a roll loaded from outside: taken at the next photo, or within 512 drawn frames"
+step "1l. a roll loaded from outside: taken at the next photo, or within 64 drawn frames"
 $Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count \
-  $D/DSC00200.JPG "write:0 24 -1 hp5 plus 400" $D/DSC00201.JPG "write:5 24 -1 ektar 100" frames:511 \
-  frames:1 $D/DSC00202.JPG frames:600 > /tmp/1l.out 2>&1
+  $D/DSC00200.JPG "write:0 24 -1 hp5 plus 400" $D/DSC00201.JPG "write:5 24 -1 ektar 100" frames:63 \
+  frames:1 $D/DSC00202.JPG frames:200 > /tmp/1l.out 2>&1
 expect 0 $? "forwarded"
 grep -E 'photo|roll loaded' /tmp/1l.out
 echo "roll file: $(got) ($(wc -c < /r$J) bytes)"
 [ "$(got)" = "6 24 1020202 EKTAR 100" ] && [ $(wc -c < /r$J) = 64 ]; expect 0 $? "both rolls taken, counted on"
 [ "$(grep 'roll loaded' /tmp/1l.out | tr '\n' '|')" = "[nex5n] roll loaded at=photo frame=0/24 film=HP5 PLUS 400|[nex5n] roll loaded at=frames frame=5/24 film=EKTAR 100|" ]
-expect 0 $? "HP5 at the next photo; EKTAR at drawn frame 512, once"
+expect 0 $? "HP5 at the next photo; EKTAR at drawn frame 64, once"
 roll "9 36 -1 PORTRA 400"
 rm -f /r/tmp/arm-1l
 $Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_ARM=/tmp/arm-1l -E NEX5N_LOG=- /tmp/t/t_count \
@@ -188,6 +188,17 @@ $Q $M -E NEX5N_ROLL=$J /tmp/t/t_count $D/DSC00300.JPG > /dev/null 2>&1; expect 0
 rm -f /r$J
 $Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count $D/DSC00400.JPG > /tmp/1l3.out 2>&1
 [ $? = 0 ] && [ ! -e /r$J ] && grep -q 'photo key=1020400 frame=1/36' /tmp/1l3.out; expect 0 $? "no roll file: counts in RAM, creates nothing"
+
+step "1m. the log: the last boot's moves to .1 at load; at most 2000 lines a process"
+rm -f /r/tmp/nex5n-1m.log /r/tmp/nex5n-1m.log.1
+echo "last boot" > /r/tmp/nex5n-1m.log
+roll "0 36 -1 PORTRA 400"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=/tmp/nex5n-1m.log /tmp/t/t_count many:2100:1 > /tmp/1m.out 2>&1
+expect 0 $? "2100 photos forwarded"
+echo ".1: $(cat /r/tmp/nex5n-1m.log.1); log: $(wc -l < /r/tmp/nex5n-1m.log) lines, $(wc -c < /r/tmp/nex5n-1m.log) bytes; roll: $(got)"
+[ "$(cat /r/tmp/nex5n-1m.log.1)" = "last boot" ]; expect 0 $? "the old log moved to .1"
+[ "$(wc -l < /r/tmp/nex5n-1m.log)" = 2000 ] && head -1 /r/tmp/nex5n-1m.log | grep -q 'load pid'; expect 0 $? "2000 lines, load line first"
+[ "$(got)" = "36 36 1042100 PORTRA 400" ]; expect 0 $? "counting goes on past the log's end"
 
 step "1h. a program without libObj (busybox): loads, stays silent with a log file"
 rm -f /r/tmp/nex5n-bb.log

@@ -27,7 +27,7 @@
  *                   characters plus a newline (e.g. "12 36 1020289 PORTRA 400   ..."). The
  *                   installer creates it; the hook rewrites those 64 bytes in place after each photo
  *                   (never creates, truncates or grows it: /setting is FAT, and in-place writes
- *                   leave its allocation alone). Read at load, at each photo and every 512 drawn
+ *                   leave its allocation alone). Read at load, at each photo and every 64 drawn
  *                   frames, so a roll loaded from service mode is taken. Its film wins over
  *                   NEX5N_FILM.
  *   NEX5N_MEM       TEST ONLY: file standing in for /dev/mem (the direct path below)
@@ -38,6 +38,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -99,6 +100,8 @@ static const char *roll_path;
 static volatile int last_key = -1;          /* dir * 10000 + file number of the last photo counted */
 static volatile unsigned roll_gen;          /* odd while a photo is being counted (re-read waits) */
 #define ROLL_BYTES 64                       /* the roll file's fixed size */
+#define ROLL_RELOAD_FRAMES 64               /* re-read it every 64 drawn frames (a 64-byte read; the
+                                             * screen redraws only when it changes, ~1 a second idle) */
 static char roll_seen[ROLL_BYTES];          /* the roll file's content as last read or written */
 static int roll_seen_n = -1;
 
@@ -179,11 +182,19 @@ static void put_kv(struct line *l, const char *k, int v)
     put_d(l, v);
 }
 
+/* The camera's /tmp is flash (FAT, shared with Sony's /log), and the log survives restarts: each
+ * cold boot of im.elf moves it to NEX5N_LOG.1, and a process writes at most LOG_MAX_LINES lines.
+ * So the two files stay under ~2 x 400 KB. */
+#define LOG_MAX_LINES 2000
+static volatile unsigned log_lines;
+
 static void log_line(struct line *l)
 {
     const char *p = log_path;
     int fd;
     if (!p)
+        return;
+    if (__sync_add_and_fetch(&log_lines, 1) > LOG_MAX_LINES)
         return;
     l->b[l->n++] = '\n';
     if (p[0] == '-' && !p[1]) {
@@ -350,7 +361,8 @@ static void roll_sync(unsigned g, const char *why)
     }
 }
 
-/* the frame thread, every 512 drawn frames, so a new roll shows before the next photo */
+/* the frame thread, every ROLL_RELOAD_FRAMES drawn frames, so a new roll shows before the next
+ * photo */
 static void roll_reload(void)
 {
     unsigned g = roll_gen;
@@ -499,7 +511,20 @@ __attribute__((constructor)) static void nex5n_init(void)
         /* not im.elf: silent, unless logging to stderr (a test from the shell) */
         if (log_path && !(log_path[0] == '-' && !log_path[1]))
             log_path = 0;
-    } else if (enabled && (v = getenv("NEX5N_ARM")) && *v) {
+    } else if (log_path && !(log_path[0] == '-' && !log_path[1])) {
+        /* im.elf's start (a cold boot): the last boot's log becomes NEX5N_LOG.1 */
+        char old[96];
+        int i;
+        for (i = 0; log_path[i] && i < (int)sizeof old - 3; i++)
+            old[i] = log_path[i];
+        if (!log_path[i]) {
+            old[i] = '.';
+            old[i + 1] = '1';
+            old[i + 2] = 0;
+            rename(log_path, old);
+        }
+    }
+    if (obj_base && enabled && (v = getenv("NEX5N_ARM")) && *v) {
         if (access(v, F_OK) == 0 && unlink(v) == 0) {
             armed = " armed";
             arm_path = v;
@@ -597,7 +622,7 @@ static void on_frame(void *bmp, uint32_t physv)
 out:
     if (why < 0) {
         unsigned d = __sync_add_and_fetch(&n.drawn, 1);
-        if (roll_path && !(d & 511))
+        if (roll_path && !(d % ROLL_RELOAD_FRAMES))
             roll_reload();
         if (arm_path && d >= REARM_FRAMES && __sync_bool_compare_and_swap(&rearmed, 0, 1)) {
             /* healthy: arm the next cold boot again (once per boot, a 1-byte file) */

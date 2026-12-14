@@ -6,6 +6,7 @@
  *     u:PATH        PATH in UTF-16                     -       a callback with no path
  *     frames:N      N frame-site calls (the hook re-reads the roll file every 512 drawn frames)
  *     write:TEXT    TEXT + newline into $NEX5N_ROLL (a roll changed from service mode)
+ *     many:N:FIRST  N photos, ms:/DCIM/104MSDCF/DSC0FIRST.JPG onwards
  * Exit status = wrong results. The test runner checks the roll file and the hook's log. */
 #include <fcntl.h>
 #include <stdint.h>
@@ -33,6 +34,15 @@ int main(int argc, char **argv)
             for (k = 0; k < n; k++)
                 if (mock_frame_site(b) != 0x859bf000u)
                     bad++;
+        } else if (!strncmp(a, "many:", 5)) {
+            int n = atoi(a + 5), first = atoi(strchr(a + 5, ':') + 1), k;
+            char path[40];
+            for (k = 0; k < n; k++) {
+                snprintf(path, sizeof path, "ms:/DCIM/104MSDCF/DSC%05d.JPG", first + k);
+                if (mock_photo_done(path, 0) != 0x3333)
+                    bad++;
+                calls++;
+            }
         } else if (!strncmp(a, "write:", 6)) {
             const char *p = getenv("NEX5N_ROLL");
             int fd = p ? open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
