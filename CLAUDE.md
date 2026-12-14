@@ -86,8 +86,17 @@ message (the address) to Sony's display component VDF; the message is built at `
 `0x5a1d98`. Ghidra (`research/re/ghidra/`, Docker, JDK 25): each frame is a GRM bitmap, and the
 17 exported `GRM_*` functions (`GRM_screenGetOnBitmap`, `GRM_bitmapWriteLockBits`,
 `GRM_gpermRectblit`, …) are all called through the PLT. So a library preloaded into `im.elf`
-(Sony's loader honours `LD_PRELOAD`) can hook a frame and draw into it. Next: how to start `im.elf`
-with our preload without a lasting change, and an ARM toolchain that loads under Sony's libc.
+(Sony's loader honours `LD_PRELOAD`) can hook a frame and draw into it. Done offline 2026-12-13,
+details in NOTES:
+- **The toolchain:** `research/toolchain/` (Docker `nex5n-arm:1`, qemu; Sony's userland is
+  NetBSD-derived). Test libraries load and hook under Sony's loader; `test.sh` proves it.
+- **The hook design:** wrap `GRM_bitmapGetPhysicalAddress` where the return address is
+  `libObj + 0x59edef`, and draw with `GRM_bitmapWriteLockBits(bmp, 0, &bits)`.
+- **The launch paths:** (A) RAM only, restart `im.elf` with `LD_PRELOAD` from the service shell
+  (risky: dark screen → battery pull); (B) lasting, `/setting/mode/dmode` + `/setting/env.txt`,
+  then a cold boot. A normal power-on resumes a RAM snapshot. Both need the owner's OK.
+
+Next: write the hook library, test it under qemu, and plan a read-only live check.
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
 **The libusb driver is off the camera's mass-storage mode** (it mounts as `D:`). Service mode will
 need Zadig again.

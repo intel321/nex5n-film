@@ -10,7 +10,10 @@ system read through service mode. The screen is drawn from userspace (`im.elf`: 
 RGBA4444 at physical `0x859BF000`, double-buffered with `0x85929000`. A frame is shown by a
 message to Sony's display component VDF (`libObj.so` `0x5a1d98`), not a register write. Each
 frame is a GRM bitmap, and all 17 `GRM_*` functions can be replaced by a library preloaded into
-`im.elf` (Sony's loader supports `LD_PRELOAD`). That is the most promising stage 2 path. As far as the search went,
+`im.elf` (Sony's loader supports `LD_PRELOAD`). The hook is designed: wrap
+`GRM_bitmapGetPhysicalAddress` at the frame call, and draw through `GRM_bitmapWriteLockBits`. The
+toolchain is proven offline under qemu. `init` reads `/setting/env.txt` into `im.elf`'s environment
+on a cold boot. Next: build the hook library, then a read-only live check before any launch test. As far as the search went,
 nobody has published custom UI code running on a NEX-5N; the 5N community stops at settings
 tweaks. Treat every step as new ground.
 
@@ -264,6 +267,129 @@ wrapper can draw the film UI into that bitmap first (`GRM_bitmapWriteLockBits`, 
 2. the bitmap structure and pixel format through GRM's own calls;
 3. a toolchain whose output loads under Sony's libc (`libsonyc`, ARMv6, EABI): build with
    `-nostdlib` against the camera's own `.so` files.
+
+### Stage 2 groundwork: the GRM API and the hook design (offline, 2026-12-13)
+
+Ghidra on `libObj.so`. Report: `research/camera/2026-12-13/ghidra/grm_report.md` (git-ignored).
+Script: `research/re/ghidra/GrmDump.java`, whose serve mode avoids Ghidra's 3.5-minute start for
+each run. [V] means read in the code; [I] means inferred.
+
+- **The 17 `GRM_*` functions** are C wrappers around `grm::` C++ objects, all called through the
+  PLT. Inside a hook, the link register is still the caller's return address. [V]
+- **The calls a hook needs:**
+
+  | Call | Address | Arguments | Notes |
+  |---|---|---|---|
+  | `GRM_bitmapWriteLockBits` | `0x30830a` | `(bmp, timeout_ms, void **bits)` | timeout 0 = try, -1 = wait forever; returns 0, -11 (timeout) or -8 (busy). `*bits` is the CPU address of the buffer, mapped from `/dev/mem` `O_SYNC` (uncached) [V/I] |
+  | `GRM_bitmapWriteUnlockBits` | `0x308330` | `(bmp)` | |
+  | `GRM_bitmapGetPhysicalAddress` | `0x3082a2` | `(bmp, uint32 *)` | returns 0 |
+  | `GRM_bitmapGetRowPixelCount` | `0x3081f8` | `(bmp, int16 *)` | stride = row pixels × bytes per pixel |
+  | `GRM_screenGetOnBitmap` | `0x5a60b8` | `(Bitmap **)` | |
+  | `GRM_bitmapCreate` | `0x307f4e` | `(space, w, h, fmt, attr, rowAlign, byteAlign, Bitmap **, …)` | |
+  | GetRectangle | vtable `+0x10` | | `int16 {x, y, w, h}`; unexported, was `FUN_0030818e` |
+  | GetPixelFormat | vtable `+0x28` | | unexported, was `FUN_0030825e` |
+
+  [V]
+- **Pixel formats** are codes 1–8, at 2, 4, 2, 1, 2, 2, 2 and 4 bytes per pixel. The OSD send
+  accepts only 1 and 7 (16-bit) and 2 and 8 (32-bit), so the 640 × 480 frame is format 1 or 7 [V].
+  Which one is RGBA4444 is open: read it at run time. [I]
+- **The frame path:** `FUN_005abeee` (update) stores the frame bitmap in the command, at `+0x2c`.
+  The GRM worker thread then runs `FUN_0059eeac` or `FUN_0059f7d8` → `FUN_0059edc2` → **the
+  `GRM_bitmapGetPhysicalAddress` call at `0x59edea`** → VDF [V]. Of its 12 call sites, only this one
+  shows a frame; the rest are GPE work. A hook knows it's the frame call when the **return address
+  is `libObj base + 0x59edef`** (the coordinator checked the `blx` at `0x59edea`). No simpler hook
+  point exists: the functions above it are unexported and called directly.
+- **The hook (designed, not tested):** wrap `GRM_bitmapGetPhysicalAddress`:
+  1. Call the real function.
+  2. If the return address isn't the frame call, return its result.
+  3. Check the format (1 or 7) and the size (640 × 480) through the vtable.
+  4. `GRM_bitmapWriteLockBits(bmp, 0, &bits)`, with timeout 0 because we're on the worker thread.
+     Skip the frame on an error.
+  5. Write the overlay pixels at `bits + y × rowPixels × 2 + x × 2`.
+  6. Unlock, and return the real result.
+
+  Pitfalls:
+  - The two buffers alternate and old dirty areas are copied forward, so redraw the overlay on
+    every frame.
+  - No screen change means no frame and no hook call, so updating the overlay by itself is open.
+  - Don't call GRM functions that submit and wait (`gperm*`, update) inside the hook: deadlock risk.
+  - The memory is uncached: write small areas, don't read back.
+- **Open:** format 1 or 7; the second show path `FUN_005ad024` (YUV composite); which screen
+  algorithm is in use; the `gperm*` argument structures.
+
+### Stage 2 groundwork: toolchain, proven offline (2026-12-13)
+
+`research/toolchain/` (see its README): the Docker image `nex5n-arm:1` (Debian's ARM cross-gcc and
+qemu-user). The sysroot is rebuilt in `research/tools/sysroot/` from the original axfs and ext2
+images, because the Windows unpack lost all 78 symlinks. `test.sh` runs the camera's own software
+in a chroot under `qemu-arm -cpu arm11mpcore -r 2.6.29`.
+
+- **Sony's userland is NetBSD-derived:** `sonyld.so` is NetBSD's `ld.elf_so` and `libsonyc` is a
+  NetBSD-style libc (`__sF`, `__errno()`, `___start`, `__assert`). `-Wl,-z,defs` turns glibc-only
+  names into link errors, and `tests/sonylibc.h` maps them to libsonyc's own names.
+- **Proven, rerun by the coordinator:**
+  - Stock busybox runs under Sony's loader.
+  - A preloaded library's constructors run.
+  - A hook of `write`/`fputs` forwards through `dlsym(RTLD_NEXT)`, which works. It also caught
+    libsonyc's calls to itself through its PLT: the same situation as `libObj.so` → `GRM_*`.
+  - Our own executable runs on libsonyc.
+  - A Thumb caller reaches an ARM hook.
+  - `im.elf` itself loads with our preload: the constructor runs, then it stops at `/dev/uipc`,
+    which doesn't exist in the container.
+- **Flags:** `-marm -march=armv6k -mtune=mpcore -mfloat-abi=soft -Os -fno-stack-protector`; the
+  libraries are built with `-fPIC -shared -nostdlib -Wl,-z,defs -Wl,-z,noseparate-code` and link
+  only `-lsonydl -lsonyc -lgcc`. NetBSD's loader wants exactly two loadable segments.
+- **Traps:**
+  - **Never set `LD_BIND_NOW` for `im.elf`:** `libObj.so` imports `core_sync_set_event`, which
+    nothing defines, and lazy binding hides that.
+  - **A missing or relative `LD_PRELOAD` path is fatal:** the program never starts. Always give
+    an absolute path.
+  - `LD_DEBUG` is compiled out; use `LD_TRACE_LOADED_OBJECTS=1`.
+  - Use C, not C++: libsonystdc++ is GCC 4.3's.
+
+### Stage 2 groundwork: how `im.elf` starts (offline, 2026-12-13)
+
+From decompiles of `/sbin/init` and `/usr/bin/bootin.elf` (`research/camera/2026-12-13/launch/`,
+git-ignored):
+- **The chain:** kernel → XIP axfs root (read-only) → `/sbin/init`, a Sony program with no
+  inittab or rc scripts → `bootin.elf` → `im.elf`.
+- **What `init` does:** it mounts `/system` (ro), `/setting` (vfat rw, nflasha2), `/usr` (ro) and
+  `/tmp` (vfat rw, nflasha7: flash, not RAM). It reads `/setting/mode/dmode` and
+  `/setting/sen/smode`. **If `dmode` exists, it also reads `/setting/env.txt` and `putenv()`s
+  each `NAME=value` token** (verified by the coordinator). Then it fork+execs `bootin.elf`, which
+  inherits that environment. It doesn't respawn `bootin` or `im.elf`.
+- **What `bootin.elf` does:** it builds one shell command and `system()`s it. In normal mode that
+  is `im.elf debug s g r u l i a lazy-global`, with nothing added or cleared in the environment. So
+  `im.elf` gets `init`'s environment, `env.txt` included. Arguments override the mode file. It
+  never respawns `im.elf`.
+- **Nothing runs from the memory card at boot.** The LeakTracer mode can't carry our code: its
+  path is fixed in read-only `/usr`.
+- **Warm boot:** a normal power-on **resumes a RAM snapshot** (nflasha5, about 34 MB). The snapshot
+  is rebuilt at each clean power-off (`live.txt` caught it being made), so `init`, `bootin` and
+  `im.elf` don't start fresh, and **a launch-time hook takes effect only after a cold boot**.
+  Service and updater mode are cold boots. A battery pull writes no snapshot, so the next boot may
+  resume the old one. Still unknown: how to force a cold boot from the normal system.
+
+**Launch options:**
+- **A, RAM only:** from the service shell, start a detached script, in tmpfs (the kernel has it:
+  Sony's code mounts one), that waits, kills `im.elf`, and execs
+  `LD_PRELOAD=/tmp/lt/our.so im.elf debug s g r u l i a lazy-global` from `/usr/share/app`. A
+  power cycle undoes it. The variant runs `bootin.elf` instead of `im.elf`.
+  - Risks: whether `im.elf` starts cleanly while the infrastructure and drivers are already up
+    (if not: dark screen, battery pull); a watchdog (`wdt.timeout=500`) whose feeder is unknown;
+    the USB session drops.
+  - The camera's BusyBox has **no `setsid` applet**: the string is libc's `setsid()`, which corrects
+    the agent's report. Detach with `trap '' HUP` in a backgrounded `sh` instead.
+- **B, lasting, needs the owner's OK:** write `/setting/mode/dmode` (`3`, the normal mode) and
+  `/setting/env.txt` (`LD_PRELOAD=/setting/our.so`), copy the library to `/setting/our.so`, then
+  cold-boot. These are small files on the settings partition; no Sony file changes. Undo: delete
+  `env.txt` from service or updater mode, which boot their own system.
+- **Read-only checks for the next live session:**
+  - `cat /proc/filesystems` (tmpfs);
+  - `od -c /proc/<im.elf>/environ` (its real environment);
+  - `ls -l /dev/bootimg /sys`, plus `/proc` nodes for dropping the warm image;
+  - what feeds the watchdog (`/proc/interrupts`);
+  - `bootin`'s environment and process tree.
 
 **Tools (`research/re/`, run in Docker).** Ghidra: `docker build -t nex5n-ghidra:12.2
 research/re/ghidra` (Ghidra 12.2, checked against the release's SHA-256, on JDK 25). Then run
