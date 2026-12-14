@@ -6,7 +6,8 @@
 # Builds the hook (../build.sh), a mock libObj.so and a test program, then runs:
 #   1. the mock: other site untouched, frame site drawn, lock/unlock balanced, NEX5N_OFF,
 #      default offset (no match), lock failures, wrong format/size, stride, a framebuffer
-#      bitmap that re-enters the hook, 300 frames; frame dump -> frame_on.png
+#      bitmap that re-enters the hook, 300 frames; frame dump -> frame_on.png; the frame
+#      counter (1j-1m); the film shelf, driven by NEX5N_TEST_KEYS (1n-1r) -> shelf_*.png
 #   2. the real im.elf with the hook preloaded: the constructor's log line, compared with
 #      LD_TRACE_LOADED_OBJECTS (im.elf stops at /dev/uipc, as expected)
 #   3. ELF checks of the built library
@@ -199,6 +200,135 @@ echo ".1: $(cat /r/tmp/nex5n-1m.log.1); log: $(wc -l < /r/tmp/nex5n-1m.log) line
 [ "$(cat /r/tmp/nex5n-1m.log.1)" = "last boot" ]; expect 0 $? "the old log moved to .1"
 [ "$(wc -l < /r/tmp/nex5n-1m.log)" = 2000 ] && head -1 /r/tmp/nex5n-1m.log | grep -q 'load pid'; expect 0 $? "2000 lines, load line first"
 [ "$(got)" = "36 36 1042100 PORTRA 400" ]; expect 0 $? "counting goes on past the log's end"
+
+# The film shelf. NEX5N_TEST_KEYS gives one key after each drawn frame, through shelf_key, as the
+# key thread will. The table's order (films.h): ... 64 TRI-X 400, 65 XP2 SUPER, 66 CINESTILL 400T,
+# 67 CINESTILL 800T (the last), 0 EKTAR 100 (the first) ... 6 PORTRA 160VC, 7 PORTRA 400.
+px() {  # px <raw> <x> <y>: the pixel's value, 4 hex digits
+  python3 -c "import sys,struct; d=open(sys.argv[1],'rb').read(); x,y=int(sys.argv[2]),int(sys.argv[3]); print('%04x' % struct.unpack_from('<H', d, 2*(y*640+x))[0])" /r$1 $2 $3
+}
+step "1n. the shelf: opens at the loaded film, moves (wrapping), 24, OK loads a roll; the next photo is 1"
+roll "9 36 1020300 TRI-X 400"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open down down down down left ok" \
+  /tmp/t/t_count frames:1 frames:1 dump:/tmp/1n-open.raw frames:4 dump:/tmp/1n-moved.raw frames:1 dump:/tmp/1n-24.raw \
+  frames:1 dump:/tmp/1n-loaded.raw frames:2 frames:1 dump:/tmp/1n-last.raw frames:1 dump:/tmp/1n-after.raw \
+  $D/DSC00301.JPG $D/DSC00301.ARW $D/DSC00302.JPG > /tmp/1n.out 2>&1
+expect 0 $? "forwarded"
+grep -E 'shelf|test key|roll loaded|photo' /tmp/1n.out
+echo "roll file: $(got) ($(wc -c < /r$J) bytes)"
+grep -q '^\[nex5n\] shelf open sel=64 film=TRI-X 400$' /tmp/1n.out; expect 0 $? "opens at the loaded film (TRI-X 400, 64)"
+[ "$(grep -c 'test key .* used' /tmp/1n.out)" = 7 ]; expect 0 $? "all 7 keys used"
+grep -q '^\[nex5n\] roll loaded at=shelf frame=0/24 film=EKTAR 100 lastkey=1020300$' /tmp/1n.out
+expect 0 $? "4 x DOWN from 64 wraps to EKTAR 100 (0); LEFT = 24; lastkey = the last photo's"
+grep -q '^\[nex5n\] shelf closed$' /tmp/1n.out; expect 0 $? "OK closes the shelf"
+grep -q 'photo key=1020301 frame=1/24' /tmp/1n.out && [ "$(grep -c '\[nex5n\] photo' /tmp/1n.out)" = 2 ]
+expect 0 $? "the next photo counts as 1/24, its twin not at all"
+[ "$(got)" = "2 24 1020302 EKTAR 100" ] && [ $(wc -c < /r$J) = 64 ]; expect 0 $? "roll file: 2 24 1020302 EKTAR 100, 64 bytes"
+# pixels: (100,120) is in the shelf, (380,20) in the strip's widest box only. Each frames:N
+# step starts from a bitmap filled with 0ab0, so a dump shows what that step's frames wrote.
+echo "(100,120) (380,20): open $(px /tmp/1n-open.raw 100 120) $(px /tmp/1n-open.raw 380 20)," \
+  "loaded $(px /tmp/1n-loaded.raw 100 120) $(px /tmp/1n-loaded.raw 380 20)," \
+  "3 frames on $(px /tmp/1n-last.raw 100 120) $(px /tmp/1n-last.raw 380 20)," \
+  "4 frames on $(px /tmp/1n-after.raw 100 120) $(px /tmp/1n-after.raw 380 20)"
+[ "$(px /tmp/1n-open.raw 100 120)" != 0ab0 ] && [ "$(px /tmp/1n-open.raw 380 20)" = 0ab0 ]
+expect 0 $? "open: the shelf drawn below the strip"
+[ "$(px /tmp/1n-loaded.raw 100 120)" = 0000 ] && [ "$(px /tmp/1n-loaded.raw 380 20)" = 0000 ] &&
+  [ "$(px /tmp/1n-last.raw 100 120)" = 0000 ] && [ "$(px /tmp/1n-last.raw 380 20)" = 0000 ]
+expect 0 $? "loaded, and 3 frames on: the shelf's box and the strip's widest box cleared (transparent)"
+[ "$(px /tmp/1n-after.raw 100 120)" = 0ab0 ] && [ "$(px /tmp/1n-after.raw 380 20)" = 0ab0 ]
+expect 0 $? "4 frames on: the clearing has stopped"
+
+step "1o. BACK changes nothing; keys reach the shelf only while it's open"
+roll "5 36 1020400 PORTRA 400"
+cp /r$J /tmp/roll-1o.before
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=up ok back open down down right roll back ok -" \
+  /tmp/t/t_count frames:12 > /tmp/1o.out 2>&1
+expect 0 $? "forwarded"
+grep -E 'shelf|test key|roll loaded|photo' /tmp/1o.out
+cmp -s /r$J /tmp/roll-1o.before && ! grep -q 'roll loaded' /tmp/1o.out; expect 0 $? "roll file unchanged, no roll loaded"
+[ "$(grep 'test key' /tmp/1o.out | sed 's/.*test key //' | tr '\n' ',')" = "up passed on,ok passed on,back passed on,open used,down used,down used,right used,roll used,back used,ok passed on," ]
+expect 0 $? "closed: only OPEN used; open: every key"
+grep -q 'shelf open sel=7 film=PORTRA 400' /tmp/1o.out && grep -q 'shelf closed' /tmp/1o.out; expect 0 $? "opened at PORTRA 400 (7), closed"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count $D/DSC00401.JPG > /tmp/1o2.out 2>&1
+[ "$(got)" = "6 36 1020401 PORTRA 400" ]; expect 0 $? "the roll counts on: 6/36"
+
+step "1p. OK, then a photo before any frame: the photo thread loads the roll first, and counts 1"
+roll "20 36 1020500 PORTRA 400"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open up roll ok" \
+  /tmp/t/t_count frames:4 $D/DSC00501.JPG frames:1 $D/DSC00502.JPG > /tmp/1p.out 2>&1
+expect 0 $? "forwarded"
+grep -E 'shelf|roll loaded|photo' /tmp/1p.out
+[ "$(grep -E 'roll loaded|photo key' /tmp/1p.out | tr '\n' '|')" = "[nex5n] roll loaded at=shelf frame=0/24 film=PORTRA 160VC lastkey=1020500|[nex5n] photo key=1020501 frame=1/24|[nex5n] photo key=1020502 frame=2/24|" ]
+expect 0 $? "UP from PORTRA 400 is PORTRA 160VC, ROLL 36 -> 24; loaded before the photo, which is 1/24"
+[ "$(got)" = "2 24 1020502 PORTRA 160VC" ]; expect 0 $? "roll file: 2 24 1020502 PORTRA 160VC"
+
+step "1q. UP from the first film wraps to the last; a film not in the table opens at the first"
+roll "0 24 -1 EKTAR 100"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open up ok" \
+  /tmp/t/t_count frames:4 > /tmp/1q.out 2>&1
+grep -E 'shelf open|roll loaded' /tmp/1q.out
+[ "$(got)" = "0 24 -1 CINESTILL 800T" ]; expect 0 $? "EKTAR 100 (0), UP: CINESTILL 800T (67); 24 kept; lastkey -1 kept"
+roll "3 12 1020600 MY OWN FILM"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open ok" \
+  /tmp/t/t_count frames:3 > /tmp/1q2.out 2>&1
+grep -E 'shelf open|roll loaded' /tmp/1q2.out
+grep -q 'shelf open sel=0 film=EKTAR 100' /tmp/1q2.out && [ "$(got)" = "0 36 1020600 EKTAR 100" ]
+expect 0 $? "MY OWN FILM (12 frames): opens at EKTAR 100, a roll of 36"
+
+step "1r. a roll loaded from the shelf is read back at the next start; off or disarmed, no shelf"
+roll "2 24 1020302 EKTAR 100"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open down ok" \
+  /tmp/t/t_count frames:4 > /tmp/1r.out 2>&1
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count $D/DSC00303.JPG > /tmp/1r2.out 2>&1
+grep -E 'load pid|photo' /tmp/1r2.out | sed 's/ libObj=.*film=/ ... film=/'
+grep -q 'film=ELITE COLOR 200 frame=0/24 counter' /tmp/1r2.out && grep -q 'photo key=1020303 frame=1/24' /tmp/1r2.out
+expect 0 $? "read back: ELITE COLOR 200 0/24, then 1/24"
+roll "4 36 -1 PORTRA 400"
+rm -f /r/tmp/arm-1r
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_ARM=/tmp/arm-1r -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open ok" \
+  /tmp/t/t_count frames:3 > /tmp/1r3.out 2>&1
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_OFF=1 -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=open ok" \
+  /tmp/t/t_count frames:3 >> /tmp/1r3.out 2>&1
+[ "$(got)" = "4 36 -1 PORTRA 400" ] && ! grep -qE 'shelf|test key|roll loaded' /tmp/1r3.out; expect 0 $? "disarmed / NEX5N_OFF: no frames drawn, no keys, roll unchanged"
+step "1s. two threads: 300 photos (JPG + ARW) one a frame, while the frame thread loads 100 rolls"
+# The frame thread takes "open down ok" over and over, so a load is often applied while the photo
+# thread is counting. Whatever the timing: every photo counted once, each count one past the last
+# (1 after a load), each load's lastkey the photo before it, and the file ends as the log does.
+roll "0 36 -1 PORTRA 400"
+KEYS=$(i=0; while [ $i -lt 100 ]; do printf 'open down ok '; i=$((i+1)); done)
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- -E "NEX5N_TEST_KEYS=$KEYS" \
+  /tmp/t/t_count stress:300:1 > /tmp/1s.out 2>&1
+expect 0 $? "600 callbacks forwarded, 300 frames drawn meanwhile"
+grep -E 't_count|exit' /tmp/1s.out
+python3 - /tmp/1s.out "$(got)" <<'PY'
+import re, sys
+frame, roll, film, last, loads, photos, bad = 0, 36, "PORTRA 400", -1, 0, 0, []
+for l in open(sys.argv[1]).read().splitlines():
+    m = re.match(r"\[nex5n\] roll loaded at=shelf frame=0/(\d+) film=(.+) lastkey=(-?\d+)$", l)
+    if m:
+        if int(m[3]) != last:
+            bad.append(f"{l}: lastkey isn't the last photo's ({last})")
+        frame, roll, film, loads = 0, int(m[1]), m[2], loads + 1
+        continue
+    m = re.match(r"\[nex5n\] photo key=(\d+) frame=(\d+)/(\d+)$", l)
+    if m:
+        k, f, r = map(int, m.groups())
+        if k != (last + 1 if last >= 0 else 1050001) or f != min(frame + 1, roll) or r != roll:
+            bad.append(f"{l}: after key {last}, frame {frame}/{roll}")
+        frame, last, photos = f, k, photos + 1
+    if "LOST" in l:
+        bad.append(l)
+end = f"{frame} {roll} {last} {film}"
+print(f"{photos} photos, {loads} loads; log ends at '{end}', the file reads '{sys.argv[2]}'")
+for b in bad[:10]:
+    print("  BAD:", b)
+sys.exit(1 if bad or photos != 300 or loads < 50 or end != sys.argv[2] else 0)
+PY
+expect 0 $? "every photo once, in order; loads at the right place; the file agrees"
+python3 $T/to_png.py /r/tmp/1n-open.raw /out/shelf_open.png
+python3 $T/to_png.py /r/tmp/1n-24.raw /out/shelf_24.png
+python3 $T/to_png.py /r/tmp/1n-loaded.raw /out/shelf_loaded.png
+echo "wrote shelf_open.png (TRI-X 400, through the hook), shelf_24.png, shelf_loaded.png (the clearing frame)"
 
 step "1h. a program without libObj (busybox): loads, stays silent with a log file"
 rm -f /r/tmp/nex5n-bb.log

@@ -9,11 +9,14 @@ named (the two known planes only).
 | File | What |
 |---|---|
 | `nex5n_hook.c` | The hook: interposes `GRM_bitmapGetPhysicalAddress` |
-| `overlay.h`, `overlay.c`, `font/` | The renderer (another agent's work) |
+| `overlay.h`, `overlay.c`, `font/` | The renderer: the strip, and the film shelf below it (`OVERLAY.md`) |
+| `shelf.h` | The shelf's keys, for whatever delivers key presses: `shelf_key(key)` |
+| `films.h`, `gen_films.py` | The shelf's 68 films (name, box ISO, kind), generated from M-Film's `films.py` |
 | `build.sh` | Builds `research/tools/build/hook/libnex5nhook.so` in `nex5n-arm:1` |
 | `test/run.sh` | Every offline proof: mock libObj, the real im.elf, ELF checks |
 | `test/mock_libobj.c` | A stand-in `libObj.so`: GRM wrappers, Bitmap vtables, two PLT call sites |
 | `test/t_grm.c` | Test program that drives the mock and checks the results |
+| `test/t_count.c` | Test program for the counter and the shelf: photos, frames, frame dumps, two threads |
 | `test/overlay_stub.c` | Used if `overlay.c` is missing: fills one small rectangle |
 | `test/to_png.py` | Frame dump (RGBA4444) to PNG, on magenta |
 
@@ -63,6 +66,7 @@ diagnostics. Counters are atomic (ARMv6K `ldrex/strex`, inlined). The total call
 | `NEX5N_ROLL` | The roll file, `frame roll lastkey FILM` padded to 64 bytes (the installer creates it). Read at load, at each photo and every 64 drawn frames; rewritten in place after each photo, never created or resized. Its film wins over `NEX5N_FILM` |
 | `NEX5N_ARM` | One-shot arm file: deleted at load (unset or missing: forward only), written back after 300 drawn frames |
 | `NEX5N_FRAME_RA` | **Test only.** Hex offset of the frame call's return address in libObj (default `59edef`). The mock's frame site can't sit at `0x59edef`; `run.sh` reads its offset with objdump |
+| `NEX5N_TEST_KEYS` | **Test only.** Shelf keys, `open down ok` (`shelf.h`; `-` = none), one after each drawn frame, through `shelf_key` as a key thread would. Spaces, not commas: qemu's `-E` splits on commas |
 
 `getenv` works in the constructor: Sony's loader (NetBSD `ld.elf_so`) sets `environ` before it
 runs init functions. This was proven with im.elf and with the test program.
@@ -86,10 +90,11 @@ runs init functions. This was proven with im.elf and with the test program.
   These are base + `0x3082a3/0x30830b/0x308331/0x3081f9`, libObj's own symbols | 1. qemu
   `-strace` shows libObj.so mapped at `0x3f1da000`. Then im.elf stops at `open /dev/uipc`, as
   expected. With `NEX5N_OFF=1` the log line says `OFF frame_ra=0x0`.
-- **ELF:** about 15.7 KB (13.4 KB stripped) with `overlay.c`; 2 PT_LOADs; NEEDED only
+- **ELF:** about 25.6 KB (21.7 KB stripped) with the shelf; 2 PT_LOADs; NEEDED only
   `libsonydl.so` and `libsonyc.so`; no symbol versioning. `Tag_CPU_arch: v6K`, soft float, no
-  ARMv7 instructions. Imports: `close dladdr dlsym getenv getpid open write` (and `raise`, from
-  libgcc's divide-by-zero handler). All are in libsonyc or libsonydl.
+  ARMv7 instructions. Imports: `access close dladdr dlsym getenv getpid mmap open read rename
+  unlink write` (and `raise`, from libgcc's divide-by-zero handler). All are in libsonyc or
+  libsonydl. The shelf added none.
 
 ## Settled on the camera (2026-12-13)
 
@@ -124,8 +129,41 @@ frames now.
 RAW + JPEG and burst (`live-33.txt`): 8 shots gave 8 consecutive keys (`DSC00297`–`DSC00304`),
 and the strip read `TRI-X 400 9/24`, as the owner saw. Neither setting counts a shot twice.
 
+## The film shelf (offline, 2026-12-13; no key source yet)
+
+A list of M-Film's 68 films (`films.h`) below the strip: 5 at a time around the selection, with
+the selected film's ISO and kind, and the roll length (24 or 36). Keys (`shelf.h`): OPEN shows it
+at the loaded film; UP/DOWN move and **wrap** (first ↔ last); LEFT = 24, RIGHT = 36, ROLL
+toggles; OK loads a roll and closes; BACK closes. Closed, only OPEN is used (`shelf_key` returns
+0 for the rest, so they can go on to Sony). Nothing calls `shelf_key` on the camera yet: that
+waits for a key-press hook point.
+
+- **OK** loads frame 0 of a roll of the selected film, with `lastkey` = the last photo's key, so the
+  next photo counts as 1. It goes through `roll_write` and logs
+  `[nex5n] roll loaded at=shelf frame=0/24 film=EKTAR 100 lastkey=1020300`.
+- **Threads.** `shelf_key` (the key thread) only sets the shelf's state and, on OK, `load_req`.
+  The roll is changed by one thread at a time, the photo thread or the frame thread, which takes
+  it with `roll_claim` (`roll_gen` odd, a compare-and-swap) and never waits: a thread that finds it
+  taken leaves its work queued (a photo's key in an 8-slot ring, or the load) and the holder does
+  it before letting go. So a load happens at the next drawn frame or the next photo, whichever is
+  first, and a photo written after OK is 1 on the new roll. The 64-frame re-read takes the roll
+  the same way.
+- **Clearing.** The renderer can't read the frame, so after the shelf closes or the roll changes,
+  4 drawn frames write transparent pixels over the shelf's box and the strip's widest box
+  (`state.clear`). That also erases whatever Sony drew there, until Sony redraws it.
+- **Tests** (`test/run.sh` 1n–1s): opens at the loaded film, moves, wraps both ways, 24/36, OK
+  loads (file, log line), BACK changes nothing, keys pass through while closed, OK then a photo
+  with no frame between (the photo thread loads first), a film not in the table, the roll read
+  back at the next start, off and disarmed. 1s runs two threads (a raw `clone`: Sony's
+  `pthread_create` makes threads qemu-user refuses): 300 photos while the frame thread loads 100
+  rolls; every photo is counted once, in order, and the file agrees with the log. With the claim
+  broken on purpose, 1s fails. Frame dumps: `shelf_open.png`, `shelf_24.png`.
+
 ## Still open
 
 - What uncached writes cost on each frame (the camera feels normal).
 - No redraw when nothing on screen changes, by design.
 - The strip covers Sony's top-left icons, and on opaque Sony screens it shows as a window onto live view.
+- The shelf shows at the next drawn frame, and Sony draws one only when its screen changes
+  (~1 a second idle). The key hook may need to make Sony redraw.
+- The shelf adds ~32k px of uncached writes a frame while it's open, ~47k px on a clearing frame.

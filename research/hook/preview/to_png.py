@@ -4,6 +4,8 @@ For each <name>.raw it writes (with --prefix in front):
   <name>_magenta.png   the frame over magenta, so transparent pixels show (as od_to_bin.py does)
   <name>_photo.png     the frame over a photo, letterboxed 3:2 as live view would be
   <name>_zoom.png      the panel's corner at 2x, over magenta, mid-grey, white and the photo
+                       (440 x 60, or 440 x 200 for the shelf's frames: names with "shelf" or
+                       "clear")
 
 The photo is --photo (any image Pillow reads, or a RAW that rawpy reads), else a synthetic sky
 gradient. Needs numpy and Pillow (the nex5n-darkroom:1 image has both, and rawpy).
@@ -61,10 +63,11 @@ def main():
            "grey": np.array([128, 128, 128], np.float32),
            "white": np.array([255, 255, 255], np.float32),
            "photo": photo_bg(a.photo)}
-    zx, zy = 440, 60                    # the corner the panel lives in
+    zx = 440                            # the corner the panels live in
     for path in sorted(glob.glob(os.path.join(a.raw_dir, "*.raw"))):
         name = os.path.splitext(os.path.basename(path))[0]
         rgb, al = load_rgba4444(path)
+        zy = 200 if "shelf" in name or "clear" in name else 60
         out = os.path.join(a.png_dir, a.prefix + name)
         Image.fromarray(over(rgb, al, bgs["magenta"])).save(out + "_magenta.png")
         Image.fromarray(over(rgb, al, bgs["photo"])).save(out + "_photo.png")
