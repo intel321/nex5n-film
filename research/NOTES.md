@@ -601,6 +601,9 @@ Mount the libraries read-only, e.g.
     boot and moves the last boot's log to `.1`.
   - **`--roll "TRI-X 400" 24`:** the next shot read `TRI-X 400 1/24`. The strip only changed at
     that shot, because the re-read came every 512 drawn frames; it is 64 now.
+- **2026-12-13, new build on the camera; RAW + JPEG and burst:** after the cold boot the hook
+  loaded `TRI-X 400 1/24`, keeping the roll across the install. Then 2 RAW + JPEG singles and a
+  burst gave 8 shots and 8 consecutive keys, one count each, ending at `9/24` (`live-33.txt`).
 
 ## Sources
 

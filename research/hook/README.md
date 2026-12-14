@@ -121,7 +121,8 @@ The owner then loaded `--roll "TRI-X 400" 24`. The next shot read `TRI-X 400 1/2
 only every 512 drawn frames, and the screen redraws only when something on it changes. It is 64
 frames now.
 
-Not yet tested: RAW + JPEG and burst.
+RAW + JPEG and burst (`live-33.txt`): 8 shots gave 8 consecutive keys (`DSC00297`–`DSC00304`),
+and the strip read `TRI-X 400 9/24`, as the owner saw. Neither setting counts a shot twice.
 
 ## Still open
 

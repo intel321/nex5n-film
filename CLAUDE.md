@@ -114,8 +114,9 @@ the camera doesn't mount as `D:`. Next:
    once per saved photo, and keeps the roll in `/setting/nex5n.roll`. `--roll "FILM" N` loads a
    new roll. The counter survived a power-off.
 2. ~~Re-arm after a healthy boot~~: done (after 300 frames).
-3. The film shelf (choosing a roll on the camera), RAW + JPEG and burst checks. Built, not yet on
-   the camera: the log capped (`/tmp` is flash), roll re-read every 64 frames.
+3. The film shelf (choosing a roll on the camera): finding a key-press hook point offline.
+   Already checked: RAW + JPEG and burst count once a shot; the log cap and the 64-frame re-read
+   are on the camera.
 
 If a session leaves the camera in service mode, `stage1_live.py --leave` brings it back.
 To make the camera mount as `D:` again, remove libusb from `0579` (Device Manager → uninstall
