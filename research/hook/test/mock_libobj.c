@@ -261,6 +261,8 @@ void _ZN22AbstractUtilityManager9pushEventEP5Event(void *self, void *ev)
 {
     if (self != (void *)0x6000)
         bad_self++;
+    if (((unsigned *)ev)[1] == 0x11004003 && ((unsigned char *)ev)[9] != 1)
+        bad_self++;                             /* a model request must wake the main loop */
     if (nfwd < 64)
         fwd[nfwd++] = ((unsigned *)ev)[1];
     free(ev);
@@ -291,3 +293,42 @@ void mock_key_report(char *buf, int cap)
         buf[0] = '!';                           /* a mismatch: the test fails */
 }
 int mock_key_dropped(void) { return ndel; }
+
+/* ---- model requests: what Sony's menus build (setprobe/README.md), here only recorded.
+ * ParamList (8 bytes): [0] -> 16 ParamBase pointers, [1] = count. PrmNumber: +4 type 1,
+ * +8 key, +0xc value. createRequestModelExecuteEvent returns an Event 0x11004003 and records
+ * "cmd=0x3f 1ed=17 ; " for each request; byte +9 must be 1 when it's pushed. ---- */
+#include <stdio.h>
+#include <string.h>
+static char reqs[1024];
+static int nreq_bad;
+
+void *_Znwj(unsigned n) { return calloc(1, n); }
+void *_ZN9ParamListC1Ev(void *l) { ((void **)l)[0] = calloc(16, sizeof(void *)); ((int *)l)[1] = 0; return l; }
+void *_ZN9PrmNumberC1Ei(void *p, int v) { ((int *)p)[1] = 1; ((int *)p)[3] = v; return p; }
+int _ZN9ParamList3addEmP9ParamBase(void *l, unsigned long key, void *p)
+{
+    int *n = &((int *)l)[1];
+    ((unsigned long *)p)[2] = key;
+    if (*n < 16)
+        ((void **)((void **)l)[0])[(*n)++] = p;
+    return 0;
+}
+void *_ZN22AbstractUtilityManager30createRequestModelExecuteEventEimP9ParamList(void *self, int model,
+                                                                               unsigned long cmd, void *l)
+{
+    unsigned *ev = calloc(1, 16);
+    int i, len = (int)strlen(reqs);
+    (void)self;
+    if (model != 0xb || (cmd & 0xfffff000u) != 0x1200b000u)
+        nreq_bad++;
+    len += snprintf(reqs + len, sizeof reqs - len, "cmd=0x%lx", cmd & 0xfff);
+    for (i = 0; i < ((int *)l)[1]; i++) {
+        int *p = ((int **)((void **)l)[0])[i];
+        len += snprintf(reqs + len, sizeof reqs - len, " %x=%d", p[2], p[3]);
+    }
+    snprintf(reqs + len, sizeof reqs - len, " ; ");
+    ev[1] = 0x11004003;
+    return ev;
+}
+void mock_requests(char *buf, int cap) { snprintf(buf, cap, "%s%s", nreq_bad ? "! " : "", reqs); }

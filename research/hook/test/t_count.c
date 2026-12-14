@@ -73,6 +73,7 @@ long mock_photo_done(const char *path, int err);
 int mock_photo_calls(void);
 void mock_key(unsigned id);
 void mock_key_report(char *buf, int cap);
+void mock_requests(char *buf, int cap);
 int mock_key_dropped(void);
 
 int main(int argc, char **argv)
@@ -162,6 +163,9 @@ int main(int argc, char **argv)
         static char kb[800];
         mock_key_report(kb, sizeof kb);
         printf("t_count: keys forwarded: %s| dropped %d\n", kb, mock_key_dropped());
+        mock_requests(kb, sizeof kb);
+        if (kb[0])
+            printf("t_count: requests: %s\n", kb);
         if (kb[0] == '!')
             bad++;
     }

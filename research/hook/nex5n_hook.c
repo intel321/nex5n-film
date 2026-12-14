@@ -31,6 +31,7 @@
  *                   frames, so a roll loaded from service mode is taken. Its film wins over
  *                   NEX5N_FILM.
  *   NEX5N_KEYS      0: leave every key alone (the lower-right soft key is the shelf's otherwise)
+ *   NEX5N_SET       0: loading a film from the shelf leaves ISO, white balance and style alone
  *   NEX5N_MEM       TEST ONLY: file standing in for /dev/mem (the direct path below)
  *   NEX5N_FRAME_RA  TEST ONLY: hex offset of the frame call's return address in libObj.so
  *                   (default 59edef). The mock libObj in test/ can't put its call site there.
@@ -49,6 +50,7 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#define NEX5N_FILM_SET                      /* films.h: what each film sets too */
 #include "films.h"
 #include "overlay.h"
 #include "shelf.h"
@@ -748,6 +750,82 @@ static void ev_free(void *ev)
     op_delete(ev);
 }
 
+/*
+ * Loading a film sets the camera as M-Film does on a Canon: ISO, white balance (colour
+ * temperature) and Creative Style, from films.h's nex5n_film_set (presets/PRESETS.md's values).
+ * Each is the request Sony's own menu makes (setprobe/README.md): a ParamList of PrmNumbers
+ * through AbstractUtilityManager::createRequestModelExecuteEvent for model/CAMERA (0xb), command
+ * event 0x1200b000 + cmd, byte +9 = 1 (wake the main loop), then pushed like a key. The CAMERA
+ * model runs it on the main thread; nothing here waits.
+ *   ISO   cmd 0x3f {0x1ed: code}
+ *   WB    cmd 0x12 {0x136: 0xe (C.Temp./Filter), 0x139: 0, 0x13c: 0 (no shift), 0x13f: 100 K}
+ *   Style cmd 0x26 {0x17f: style, 0x182: contrast, 0x185: saturation, 0x188: sharpness}
+ */
+typedef void *(*new_fn)(unsigned);
+typedef void *(*plc_fn)(void *);
+typedef void *(*num_fn)(void *, int);
+typedef int (*add_fn)(void *, unsigned long, void *);
+typedef void *(*cre_fn)(void *, int, unsigned long, void *);
+static new_fn op_new;
+static plc_fn list_ctor;
+static num_fn num_ctor;
+static add_fn list_add;
+static cre_fn create_req;
+static int set_on;
+
+/* one model/CAMERA request: n (key, value) pairs; 1 when pushed */
+static int camera_request(void *self, unsigned cmd, const int *kv, int n)
+{
+    void *list = op_new(8), *ev;
+    int i;
+    if (!list)
+        return 0;
+    list_ctor(list);
+    for (i = 0; i < n; i++) {
+        void *num = op_new(0x10);
+        if (!num)
+            return 0;                           /* (out of memory: the list leaks) */
+        num_ctor(num, kv[2 * i + 1]);
+        list_add(list, (unsigned long)kv[2 * i], num);
+    }
+    ev = create_req(0, 0xb, 0x1200b000u + cmd, list);
+    if (!ev)
+        return 0;
+    ((unsigned char *)ev)[9] = 1;
+    real_push(self, ev);                        /* the queue owns it and its list now */
+    return 1;
+}
+
+static void film_settings(void *self, int film)
+{
+    const struct nex5n_film_set *f;
+    struct line l;
+    int iso[2], wb[8], st[8], sent = 0;
+    if (!set_on || film < 0 || film >= NEX5N_FILMS)
+        return;
+    f = &nex5n_film_set[film];
+    iso[0] = 0x1ed, iso[1] = f->iso;
+    wb[0] = 0x136, wb[1] = 0xe, wb[2] = 0x139, wb[3] = 0, wb[4] = 0x13c, wb[5] = 0, wb[6] = 0x13f, wb[7] = f->kelvin;
+    st[0] = 0x17f, st[1] = f->style, st[2] = 0x182, st[3] = f->contrast;
+    st[4] = 0x185, st[5] = f->saturation, st[6] = 0x188, st[7] = f->sharpness;
+    sent += camera_request(self, 0x3f, iso, 1);
+    sent += camera_request(self, 0x12, wb, 4);
+    sent += camera_request(self, 0x26, st, 4);
+    if (!log_path)
+        return;
+    l.n = 0;
+    put_kv(&l, "[nex5n] set film=", film);
+    put_s(&l, " iso=");
+    put_x(&l, f->iso);
+    put_kv(&l, " kelvin=", f->kelvin * 100);
+    put_kv(&l, " style=", f->style);
+    put_kv(&l, " ", f->contrast);
+    put_kv(&l, " ", f->saturation);
+    put_kv(&l, " ", f->sharpness);
+    put_kv(&l, " sent=", sent);
+    log_line(&l);
+}
+
 /* the key thread: show the shelf's change now, in the plane last shown (Sony redraws only when
  * something of its own changes). Drawing races the frame thread's at worst for one frame. */
 static void redraw_now(void)
@@ -791,7 +869,6 @@ static int key_event(void *self, void *ev, uint32_t id)
     uint32_t base = id & ~0xfu, act = id & 0xfu;
     int k;
 
-    (void)self;
     if (base == EV_DELETE && frame_ra) {        /* the shelf's own key, never Sony's */
         if (act == 2) {
             if (!sh_open && shelf_key(NEX5N_KEY_OPEN))
@@ -825,6 +902,8 @@ static int key_event(void *self, void *ev, uint32_t id)
             if (!sh_open) {
                 swallow = base;                 /* its release comes after the shelf closed */
                 key_log(k == NEX5N_KEY_OK ? "ok: roll loaded" : "back: shelf closed", id, 0);
+                if (k == NEX5N_KEY_OK)
+                    film_settings(self, sh_sel);
             }
             redraw_now();
         }
@@ -942,6 +1021,14 @@ __attribute__((constructor)) static void nex5n_init(void)
         ev_dtor = (evfree_fn)dlsym(RTLD_DEFAULT, "_ZN5EventD1Ev");
         op_delete = (evfree_fn)dlsym(RTLD_DEFAULT, "_ZdlPv");
         keys_on = real_push && ev_dtor && op_delete;
+        op_new = (new_fn)dlsym(RTLD_DEFAULT, "_Znwj");
+        list_ctor = (plc_fn)dlsym(RTLD_DEFAULT, "_ZN9ParamListC1Ev");
+        num_ctor = (num_fn)dlsym(RTLD_DEFAULT, "_ZN9PrmNumberC1Ei");
+        list_add = (add_fn)dlsym(RTLD_DEFAULT, "_ZN9ParamList3addEmP9ParamBase");
+        create_req = (cre_fn)dlsym(RTLD_DEFAULT,
+                                   "_ZN22AbstractUtilityManager30createRequestModelExecuteEventEimP9ParamList");
+        set_on = keys_on && op_new && list_ctor && num_ctor && list_add && create_req &&
+                 !((v = getenv("NEX5N_SET")) && v[0] == '0');
     }
 
     if (!log_path)
@@ -969,6 +1056,7 @@ __attribute__((constructor)) static void nex5n_init(void)
     put_kv(&l, "/", ov.frames_per_roll);
     put_s(&l, real_done ? " counter" : " (no libmpr: no counter)");
     put_s(&l, keys_on ? " keys" : " (no keys)");
+    put_s(&l, set_on ? " set" : "");
     log_line(&l);
 }
 

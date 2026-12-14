@@ -176,6 +176,12 @@ press, 1 for a release and 4 for a repeat. The keys seen:
 
 The hook wraps `pushEvent` too:
 
+- **Loading a film sets the camera** (2026-12-14, not yet tried on the camera): ISO, white
+  balance (C.Temp./Filter at 5500 K or 3200 K) and Creative Style with its contrast, saturation
+  and sharpness, the values `presets/PRESETS.md` gives. `films.h`'s `nex5n_film_set` holds them;
+  `gen_films.py` works them out with `presets/make_presets.py`. Each one goes as the request
+  Sony's menu makes (`setprobe/README.md`), pushed like a key; the hook logs `[nex5n] set ...
+  sent=3`. Test 1x; `NEX5N_SET=0` turns it off.
 - **Opening the shelf:** the lower-right soft key belongs to the shelf. One press opens it and
   another closes it, and Sony never sees the key, so its Help Guide and playback delete are gone.
   That was the owner's choice, made after a timed hold failed: the key's release came about 0.3 s

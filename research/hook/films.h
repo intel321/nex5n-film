@@ -98,4 +98,83 @@ static const struct nex5n_film nex5n_films[NEX5N_FILMS] = {
     {  804,  800, NEX5N_CINE   },  /* CineStill 800T             cinestill800t */
 };
 
+#ifdef NEX5N_FILM_SET
+/* What loading each film sets (same order): ISO code (100 = 0x0b, +3 a stop), colour
+ * temperature in 100 K, Creative Style (1 Standard, 2 Vivid, 4 Portrait, 5 Landscape, 6 B/W),
+ * then contrast, saturation, sharpness (-3..+3). From presets/make_presets.py. */
+static const struct nex5n_film_set {
+    uint8_t iso, kelvin, style;
+    int8_t contrast, saturation, sharpness;
+} nex5n_film_set[NEX5N_FILMS] = {
+    { 0x0b, 55, 5,  1,  2,  0 },  /* EKTAR 100            ISO 100, 5500 K, Landscape +1 +2 +0 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* ELITE COLOR 200      ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x11, 55, 1,  0,  0, -1 },  /* ELITE COLOR 400      ISO 400, 5500 K, Standard +0 +0 -1 */
+    { 0x0e, 55, 1,  1,  1, -1 },  /* GOLD 200             ISO 200, 5500 K, Standard +1 +1 -1 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* PORTRA 160           ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* PORTRA 160NC         ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* PORTRA 160VC         ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x11, 55, 1, -1, -1, -1 },  /* PORTRA 400           ISO 400, 5500 K, Standard -1 -1 -1 */
+    { 0x11, 55, 1,  0,  0, -1 },  /* PORTRA 400NC         ISO 400, 5500 K, Standard +0 +0 -1 */
+    { 0x11, 55, 1,  0,  0, -1 },  /* PORTRA 400UC         ISO 400, 5500 K, Standard +0 +0 -1 */
+    { 0x11, 55, 1,  0,  0, -1 },  /* PORTRA 400VC         ISO 400, 5500 K, Standard +0 +0 -1 */
+    { 0x14, 55, 1,  0,  0, -1 },  /* PORTRA 800           ISO 800, 5500 K, Standard +0 +0 -1 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* PRO 160C             ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x11, 55, 1,  0,  0, -1 },  /* PRO 400H             ISO 400, 5500 K, Standard +0 +0 -1 */
+    { 0x14, 55, 1,  0,  0, -1 },  /* PRO 800Z             ISO 800, 5500 K, Standard +0 +0 -1 */
+    { 0x0b, 55, 1,  0,  0, -1 },  /* REALA 100            ISO 100, 5500 K, Standard +0 +0 -1 */
+    { 0x0b, 55, 1,  0,  0, -1 },  /* REDSCALE 100         ISO 100, 5500 K, Standard +0 +0 -1 */
+    { 0x0b, 55, 1,  0,  0, -1 },  /* SUPERIA 100          ISO 100, 5500 K, Standard +0 +0 -1 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* SUPERIA 200          ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x11, 55, 1,  1,  1, -1 },  /* SUPERIA 400          ISO 400, 5500 K, Standard +1 +1 -1 */
+    { 0x14, 55, 1,  0,  0, -1 },  /* SUPERIA 800          ISO 800, 5500 K, Standard +0 +0 -1 */
+    { 0x17, 55, 1,  0,  0, -1 },  /* SUPERIA 1600         ISO 1600, 5500 K, Standard +0 +0 -1 */
+    { 0x0b, 55, 1,  0,  0, -1 },  /* ULTRA 100            ISO 100, 5500 K, Standard +0 +0 -1 */
+    { 0x0e, 55, 1,  0,  0, -1 },  /* VISTA 200            ISO 200, 5500 K, Standard +0 +0 -1 */
+    { 0x14, 55, 1,  0,  0, -1 },  /* X-TRA 800            ISO 800, 5500 K, Standard +0 +0 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* ASTIA 100F           ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* EKTACHROME E100GX    ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* EKTACHROME E100VS    ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  3,  3, -1 },  /* ELITE 100 X-PRO      ISO 100, 5500 K, Landscape +3 +3 -1 */
+    { 0x0e, 55, 5,  2,  2, -1 },  /* ELITE CHROME 200     ISO 200, 5500 K, Landscape +2 +2 -1 */
+    { 0x11, 55, 5,  2,  2, -1 },  /* ELITE CHROME 400     ISO 400, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* EXTRACOLOR 100       ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* KODACHROME 25        ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* KODACHROME 64        ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0e, 55, 5,  2,  2, -1 },  /* KODACHROME 200       ISO 200, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* PRECISA 100          ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* PROVIA 100F          ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x11, 55, 5,  2,  2, -1 },  /* PROVIA 400F          ISO 400, 5500 K, Landscape +2 +2 -1 */
+    { 0x11, 55, 5,  2,  2, -1 },  /* PROVIA 400X          ISO 400, 5500 K, Landscape +2 +2 -1 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* SENSIA 100           ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0e, 55, 5,  3,  3, -1 },  /* SUPERIA 200 X-PRO    ISO 200, 5500 K, Landscape +3 +3 -1 */
+    { 0x0b, 55, 5,  3,  3,  0 },  /* VELVIA 50            ISO 100, 5500 K, Landscape +3 +3 +0 */
+    { 0x0b, 55, 5,  2,  2, -1 },  /* VELVIA 100           ISO 100, 5500 K, Landscape +2 +2 -1 */
+    { 0x0e, 55, 5,  3,  3, -1 },  /* X-PRO SLIDE 200      ISO 200, 5500 K, Landscape +3 +3 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* ACROS 100            ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* APX 25               ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* APX 100              ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* BW400CN              ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* DELTA 100            ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* DELTA 400            ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x1a, 55, 6,  1,  0, -1 },  /* DELTA 3200           ISO 3200, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* FP4 PLUS             ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* HIE INFRARED         ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* HP5 PLUS 400         ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x14, 55, 6,  1,  0, -1 },  /* HPS 800              ISO 800, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* INFRARED 400         ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x17, 55, 6,  1,  0, -1 },  /* NEOPAN 1600          ISO 1600, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* ORTHO 25             ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* PAN F PLUS           ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* RETRO 80S            ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* RETRO 100 TONAL      ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x0b, 55, 6,  1,  0, -1 },  /* T-MAX 100            ISO 100, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* T-MAX 400            ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x1a, 55, 6,  1,  0, -1 },  /* T-MAX P3200          ISO 3200, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 6,  3,  0, -1 },  /* TRI-X 400            ISO 400, 5500 K, Black & White +3 +0 -1 */
+    { 0x11, 55, 6,  1,  0, -1 },  /* XP2 SUPER            ISO 400, 5500 K, Black & White +1 +0 -1 */
+    { 0x11, 55, 1,  1,  1, -1 },  /* CINESTILL 400T       ISO 400, 5500 K, Standard +1 +1 -1 */
+    { 0x14, 32, 1,  1,  1, -1 },  /* CINESTILL 800T       ISO 800, 3200 K, Standard +1 +1 -1 */
+};
+#endif
+
 #endif

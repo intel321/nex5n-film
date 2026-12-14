@@ -344,7 +344,7 @@ grep -q 'counter keys' /tmp/1t.out; expect 0 $? "load line says keys"
 
 step "1u. keys: the shelf's keys are kept from Sony; OK loads the roll"
 roll "3 36 1020300 PORTRA 400"
-$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count \
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_SET=0 -E NEX5N_LOG=- /tmp/t/t_count \
   key:150100d2 key:150100d1 key:150100a2 key:150100a1 key:150100a2 key:150100a4 key:150100a1 \
   key:15070070 key:15010092 key:15010091 key:150100c2 key:150100c1 key:15010082 key:15010081 \
   key:15010092 key:15010091 $D/DSC00301.JPG > /tmp/1u.out 2>&1
@@ -390,6 +390,26 @@ for opt in "-E NEX5N_OFF=1" "-E NEX5N_ARM=/tmp/arm-none" "-E NEX5N_KEYS=0"; do
 done
 $Q $M -E NEX5N_ROLL=$J /tmp/t/t_count $SEQ > /tmp/1w3.out 2>&1
 [ "$(KF /tmp/1w3.out)" = "150100d2 150100d1 150100a2 150100a1 | dropped 0" ]; expect 0 $? "no hook: same"
+
+step "1x. keys: loading a film sends ISO, WB and Creative Style as Sony's menus do"
+roll "3 36 1020300 PORTRA 400"
+# the shelf from PORTRA 400 down to TRI-X 400, in films.h order
+TX=$(grep -o '/\* [A-Z0-9 .-]*ISO [0-9]*' /hook/films.h | grep -n 'TRI-X 400 ' | cut -d: -f1)
+P4=$(grep -o '/\* [A-Z0-9 .-]*ISO [0-9]*' /hook/films.h | grep -n 'PORTRA 400 ' | cut -d: -f1)
+STEPS=""; i=$P4; while [ $i -lt $TX ]; do STEPS="$STEPS key:150100a2 key:150100a1"; i=$((i+1)); done
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_LOG=- /tmp/t/t_count \
+  key:150100d2 key:150100d1 $STEPS key:15010082 key:15010081 frames:2 > /tmp/1x.out 2>&1
+expect 0 $? "forwarded"
+grep -E 'nex5n\] (set|key ok)|requests' /tmp/1x.out
+echo "roll file: $(got)"
+grep -q 'requests: cmd=0x3f 1ed=17 ; cmd=0x12 136=14 139=0 13c=0 13f=55 ; cmd=0x26 17f=6 182=3 185=0 188=-1 ; $' /tmp/1x.out
+expect 0 $? "TRI-X 400: ISO 400 (0x11), C.Temp 5500 K, B/W contrast +3 sharpness -1"
+grep -q 'keys forwarded: 11004003 11004003 11004003 | ' /tmp/1x.out; expect 0 $? "3 requests pushed, byte 9 set"
+case "$(got)" in "0 36 "*"TRI-X 400") true;; *) false;; esac; expect 0 $? "roll loaded"
+grep -q 'counter keys set' /tmp/1x.out; expect 0 $? "load line says set"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ROLL=$J -E NEX5N_SET=0 -E NEX5N_LOG=- /tmp/t/t_count \
+  key:150100d2 key:150100d1 key:15010082 key:15010081 > /tmp/1x2.out 2>&1
+! grep -q 'requests:' /tmp/1x2.out && grep -q 'keys forwarded: | ' /tmp/1x2.out; expect 0 $? "NEX5N_SET=0: no requests"
 
 step "1h. a program without libObj (busybox): loads, stays silent with a log file"
 rm -f /r/tmp/nex5n-bb.log

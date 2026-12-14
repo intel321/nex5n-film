@@ -2,7 +2,9 @@
 
 For each of M-Film's films: the name the camera shows (upper case, the brand dropped unless the
 rest is only a speed, as in CINESTILL 800T), the box ISO and the kind (colour negative, slide,
-cross-processed slide, black and white, cine). Sorted as the shelves in presets/PRESETS.md:
+cross-processed slide, black and white, cine). A second table, nex5n_film_set[], holds what
+loading the film sets on the camera: ISO, white balance and Creative Style, as presets/PRESETS.md
+gives them (presets/make_presets.py works them out; this imports it). Sorted as the shelves in presets/PRESETS.md:
 colour, slide (cross-processed with it), black and white, cine; by name within a shelf, numbers
 by value.
 
@@ -15,6 +17,10 @@ font.h) and the shelf's name column (200 px in font_s.h). The data is M-Film's (
 Runs in the darkroom image, which holds M-Film at /opt/mfilm-sony/mfilm:
 
     docker run --rm -v "$(pwd -W):/repo" -w /repo --entrypoint python3 nex5n-darkroom:1 -I research/hook/gen_films.py
+
+The camera's codes (research/hook/setprobe/README.md, from im.elf's menus): ISO 100 is 0x0b and
+each stop adds 3; colour temperature in 100 K; Creative Style Standard 1, Vivid 2, Portrait 4,
+Landscape 5, B/W 6.
 """
 import argparse
 import os
@@ -22,6 +28,12 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "presets"))
+import make_presets  # noqa: E402  (the presets' rules: ISO, kelvin, Creative Style)
+
+ISO_CODE = {100: 0x0b, 200: 0x0e, 400: 0x11, 800: 0x14, 1600: 0x17, 3200: 0x1a, 6400: 0x1d,
+            12800: 0x20, 25600: 0x23}
+STYLE_CODE = {"Standard": 1, "Vivid": 2, "Portrait": 4, "Landscape": 5, "Black & White": 6}
 KINDS = {"neg": "NEX5N_COLOUR", "slide": "NEX5N_SLIDE", "xpro": "NEX5N_XPRO", "bw": "NEX5N_BW",
          "cine": "NEX5N_CINE"}
 SHELF = {"neg": 0, "slide": 1, "xpro": 1, "bw": 2, "cine": 3}
@@ -59,7 +71,7 @@ def main():
     films_dir = os.path.join(a.mfilm, "ml-dev", "films")
     if not os.path.isfile(os.path.join(films_dir, "films.py")):
         sys.exit(f"no films.py under {films_dir}")
-    sys.path[:0] = [films_dir]
+    presets = {r["key"]: r for r in make_presets.load(__import__("pathlib").Path(a.mfilm))}
     from films import FILMS  # noqa: E402  (plain data: dicts of numbers and strings)
 
     big = font_widths(os.path.join(HERE, "font", "font.h"), "font")
@@ -77,8 +89,12 @@ def main():
         if missing or len(name) > NAME_MAX or wb > STRIP_NAME_W or ws > SHELF_NAME_W:
             bad.append(f"{key}: {name!r} ({len(name)} chars, {wb} px strip, {ws} px shelf, "
                        f"missing glyphs {missing})")
+        pr = presets[key]
+        sname, con, sat, sharp = pr["style"]
         rows.append({"key": key, "full": f["name"], "name": name, "iso": int(f["iso"]), "kind": kind,
-                     "wb": wb, "ws": ws})
+                     "wb": wb, "ws": ws, "set": (ISO_CODE[pr["iso"]], pr["kelvin"] // 100,
+                                                 STYLE_CODE[sname], con, sat or 0, sharp),
+                     "set_txt": f"ISO {pr['iso']}, {pr['kelvin']} K, {sname} {con:+d} {sat or 0:+d} {sharp:+d}"})
     names = [r["name"] for r in rows]
     dups = sorted({n for n in names if names.count(n) > 1})
     if dups:
@@ -120,7 +136,19 @@ def main():
     width = max(len(r["full"]) for r in rows)
     for r, o in zip(rows, offs):
         out.append(f"    {{ {o:4d}, {r['iso']:4d}, {KINDS[r['kind']]:<12} }},  /* {r['full']:<{width}} {r['key']} */")
-    out += ["};", "", "#endif", ""]
+    out += ["};", "",
+            "#ifdef NEX5N_FILM_SET",
+            "/* What loading each film sets (same order): ISO code (100 = 0x0b, +3 a stop), colour",
+            " * temperature in 100 K, Creative Style (1 Standard, 2 Vivid, 4 Portrait, 5 Landscape, 6 B/W),",
+            " * then contrast, saturation, sharpness (-3..+3). From presets/make_presets.py. */",
+            "static const struct nex5n_film_set {",
+            "    uint8_t iso, kelvin, style;",
+            "    int8_t contrast, saturation, sharpness;",
+            "} nex5n_film_set[NEX5N_FILMS] = {"]
+    for r in rows:
+        v = r["set"]
+        out.append(f"    {{ 0x{v[0]:02x}, {v[1]:2d}, {v[2]}, {v[3]:2d}, {v[4]:2d}, {v[5]:2d} }},  /* {r['name']:<20} {r['set_txt']} */")
+    out += ["};", "#endif", "", "#endif", ""]
     with open(a.out, "w", newline="\n") as fh:
         fh.write("\n".join(out))
     kinds = {}
