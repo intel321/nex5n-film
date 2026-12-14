@@ -20,7 +20,9 @@
  *   NEX5N_FILM      film name for the overlay (default "PORTRA 400"), upper-cased, <= 23 chars
  *   NEX5N_ARM       one-shot arming file: in im.elf the hook draws only if this file exists, and
  *                   deletes it at load. A boot that goes wrong is then followed by a cold boot
- *                   with the hook passive (forwarding only). Unset = always armed.
+ *                   with the hook passive (forwarding only). Once REARM_FRAMES frames are drawn,
+ *                   the hook writes the file back, so a healthy boot stays armed for the next
+ *                   cold boot. Unset = always armed.
  *   NEX5N_MEM       TEST ONLY: file standing in for /dev/mem (the direct path below)
  *   NEX5N_FRAME_RA  TEST ONLY: hex offset of the frame call's return address in libObj.so
  *                   (default 59edef). The mock libObj in test/ can't put its call site there.
@@ -75,6 +77,9 @@ static uint32_t frame_off = FRAME_RA_OFF;
 static volatile int enabled;        /* set by the constructor unless NEX5N_OFF */
 static const char *log_path;
 static const char *armed = "";      /* load-line note: "", " armed" or " DISARMED" */
+static const char *arm_path;        /* set when armed by NEX5N_ARM: re-armed after a healthy run */
+static volatile int rearmed;
+#define REARM_FRAMES 300
 static char film_buf[24];
 static struct nex5n_overlay_state ov = { "PORTRA 400", 0, 36 };
 
@@ -268,6 +273,7 @@ __attribute__((constructor)) static void nex5n_init(void)
     } else if (enabled && (v = getenv("NEX5N_ARM")) && *v) {
         if (access(v, F_OK) == 0 && unlink(v) == 0) {
             armed = " armed";
+            arm_path = v;
         } else {
             enabled = 0;
             frame_ra = 0;
@@ -357,10 +363,26 @@ static void on_frame(void *bmp, uint32_t physv)
     unlock(bmp);
 
 out:
-    if (why < 0)
-        __sync_fetch_and_add(&n.drawn, 1);
-    else
+    if (why < 0) {
+        unsigned d = __sync_add_and_fetch(&n.drawn, 1);
+        if (arm_path && d >= REARM_FRAMES && __sync_bool_compare_and_swap(&rearmed, 0, 1)) {
+            /* healthy: arm the next cold boot again (once per boot, a 1-byte file) */
+            int fd = open(arm_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) {
+                write(fd, "1", 1);
+                close(fd);
+            }
+            if (log_path) {
+                struct line l;
+                l.n = 0;
+                put_kv(&l, "[nex5n] re-armed after frames=", d);
+                put_s(&l, fd >= 0 ? "" : " (FAILED to write the arm file)");
+                log_line(&l);
+            }
+        }
+    } else {
         __sync_fetch_and_add(&n.skip[why], 1);
+    }
     if (log_path && (k < 4 || (!(k & 255) && k < 4096))) {  /* bounded: 4 + 15 lines */
         struct line l;
     l.n = 0;

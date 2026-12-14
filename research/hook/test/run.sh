@@ -93,11 +93,16 @@ step "1f. mock, NEX5N_ARM names a missing file: disarmed, forwards only"
 rm -f /r/tmp/nex5n.arm
 $Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ARM=/tmp/nex5n.arm -E NEX5N_LOG=- /tmp/t/t_grm off 2>&1 | grep -E 'load|checks'
 expect 0 $? "disarmed without the arm file"
+[ ! -e /r/tmp/nex5n.arm ]; expect 0 $? "a disarmed run never writes the arm file"
 
-step "1g. mock, the arm file exists: drawn, and the file is deleted (one shot)"
+step "1g. mock, the arm file exists: drawn; deleted at load, written back after 300 drawn frames"
 touch /r/tmp/nex5n.arm
-$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ARM=/tmp/nex5n.arm -E NEX5N_LOG=- /tmp/t/t_grm on /tmp/frame_arm.raw 2>&1 | grep -E 'load|checks'
-[ ! -e /r/tmp/nex5n.arm ]; expect 0 $? "armed once, arm file consumed"
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ARM=/tmp/nex5n.arm -E NEX5N_LOG=- /tmp/t/t_grm on /tmp/frame_arm.raw > /tmp/1g.out 2>&1
+expect 0 $? "armed run: t_grm checks"
+grep -E 'load|re-armed|checks' /tmp/1g.out
+grep -q 'load pid=.* on armed ' /tmp/1g.out && grep -q 're-armed after frames=300' /tmp/1g.out && [ -e /r/tmp/nex5n.arm ]
+expect 0 $? "consumed at load, re-armed after 300 frames"
+rm -f /r/tmp/nex5n.arm
 
 step "1i. mock, lock busy (-8, as on the camera): the overlay goes into the plane through 'memory'"
 # a sparse file stands in for /dev/mem; the mock reports the real plane address 0x859bf000
