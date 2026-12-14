@@ -17,6 +17,8 @@ research/camera/<date>/live.txt (git-ignored).
     --maps    im.elf's memory map, uio0, /proc/iomem                     -> live-N.txt
     --check   read-only answers for the launch plan (argv, environment,
               process tree, tmpfs, applets, /setting, device nodes)    -> live-N.txt
+    --install     WRITES the hook to /setting (owner's OK each time)    -> live-N.txt
+    --uninstall   WRITES: removes dmode, env.txt and the hook           -> live-N.txt
     --dd      the two screen planes, as hex, with the camera's dd and od -> live-N.txt;
               turn back into bytes with research/od_to_bin.py
     --screen  the planes through service mode's memory read (fails on this camera)
@@ -127,10 +129,81 @@ CHECK_COMMANDS = [
     "echo '### device nodes: boot, warm image, watchdog'; ls -l /dev | busybox grep -i -E 'boot|wbi|warm|snap|wdt|watchdog'; cat /proc/misc",
     "echo '### /proc and /sys'; ls /proc | busybox grep -v -E '^[0-9]+$'; ls /sys /sys/power /sys/module 2>&1; cat /sys/power/state 2>&1",
     "echo '### memory'; cat /proc/meminfo | busybox head -n 6",
+    "echo '### uptime, boot profile'; cat /proc/uptime; cat /proc/snsc_boot_time 2>&1 | busybox tail -n 25",
+    "echo '### echo escapes (the install sends files this way)'; echo -n -e 'A\\0101\\0000\\0377\\0047Z' | busybox od -c",
+    "echo '### nex5n hook'; ls -l /setting/env.txt /setting/nex5n.so /setting/nex5n.arm /setting/mode 2>&1; "
+    "cat /setting/env.txt 2>&1; cat /tmp/nex5n.log 2>&1; for p in /proc/[0-9]*; do grep -q nex5n $p/maps 2>/dev/null && echo \"mapped in ${p#/proc/} $(cat $p/cmdline | busybox head -c 40)\"; done",
     # added after the first --check run (2026-12-13): the warm-boot controls, read only
     "echo '### warm boot'; for f in /sys/power/*; do echo \"$f: $(cat $f 2>&1)\"; done; "
     "for m in warm wbi_cmpr cmpr wdt; do ls /sys/module/$m/parameters 2>/dev/null | while read n; do "
     "echo \"$m.$n = $(cat /sys/module/$m/parameters/$n 2>&1)\"; done; done; ls -l /proc/371/cwd /proc/1/cwd 2>&1",
+    "echo '### END'",
+]
+
+# --install (owner's OK, 2026-12-13; launch option B in NOTES): writes the hook to the settings
+# partition. The library goes over the console as `echo -e` octal escapes into /tmp, and every
+# step only runs if the one before it worked: md5 check; the camera's own loader loads it into a
+# real program (/bin/busybox) and the hook prints its load line; copy to /setting and md5 again;
+# env.txt; the one-shot arm file; dmode ("3", the normal mode) LAST, since only dmode makes init
+# read env.txt. Nothing else is touched. --uninstall removes dmode first, then the rest.
+HOOK_LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "build", "hook",
+                        "libnex5nhook.stripped.so")
+HOOK_ENV = "LD_PRELOAD=/setting/nex5n.so NEX5N_ARM=/setting/nex5n.arm NEX5N_LOG=/tmp/nex5n.log"
+SAFE = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+
+
+def echo_script(data, width=900):
+    """Lines of `echo -n -e '...'` that print data: printable ASCII as is, the rest (and ', \\, a
+    leading -) as \\0ooo octal, which the camera's echo -e decodes (checked live 2026-12-13)."""
+    lines, cur = [], ""
+    for b in data:
+        raw = 0x20 <= b <= 0x7E and b not in (0x27, 0x5C) and not (b == 0x2D and not cur)
+        cur += chr(b) if raw else "\\0%03o" % b
+        if len(cur) >= width:
+            lines.append(f"echo -n -e '{cur}'")
+            cur = ""
+    if cur:
+        lines.append(f"echo -n -e '{cur}'")
+    return lines
+
+
+def install_commands():
+    import gzip
+    import hashlib
+    data = open(HOOK_LIB, "rb").read()
+    md5 = hashlib.md5(data).hexdigest()
+    gz = gzip.compress(data, 9, mtime=0)
+    body = echo_script(gz)
+    log(f"install: {os.path.basename(HOOK_LIB)}, {len(data):,} bytes, md5 {md5}; "
+        f"gzip {len(gz):,} bytes, sent as {sum(map(len, body)):,} characters in {len(body)} lines")
+    m = lambda f: f'[ "$(busybox md5sum {f} | busybox cut -c1-32)" = "{md5}" ]'
+    return [
+        "echo '### START'",
+        # the console echoes and redraws every typed character, which made the 2026-12-13 send
+        # crawl: switch echo off, and let cat take the decoder script without line editing
+        "rm -f /tmp/nex5n.so.part /tmp/nex5n.gz /tmp/nex5n.sh; cd /tmp; echo '### sending'; stty -echo; cat > /tmp/nex5n.sh",
+        *body,
+        "\x04",                                            # Ctrl-D at a line start: cat ends
+        "stty echo; echo '### decoding'; sh /tmp/nex5n.sh > /tmp/nex5n.gz; ls -l /tmp/nex5n.sh /tmp/nex5n.gz; "
+        "busybox gunzip -c /tmp/nex5n.gz > /tmp/nex5n.so.part; rm -f /tmp/nex5n.sh /tmp/nex5n.gz",
+        "echo '### checks and install'; ls -l /tmp/nex5n.so.part; busybox md5sum /tmp/nex5n.so.part",
+        f"{m('/tmp/nex5n.so.part')} && echo STEP-MD5-OK && "
+        "LD_PRELOAD=/tmp/nex5n.so.part NEX5N_LOG=- /bin/busybox true 2>&1 | busybox grep 'nex5n. load' && echo STEP-LOAD-OK && "
+        f"busybox cp /tmp/nex5n.so.part /setting/nex5n.so && {m('/setting/nex5n.so')} && echo STEP-COPY-OK && "
+        f"echo '{HOOK_ENV}' > /setting/env.txt && echo -n 1 > /setting/nex5n.arm && "
+        "echo -n 3 > /setting/mode/dmode && echo STEP-INSTALL-OK || echo STEP-INSTALL-FAILED",
+        "rm -f /tmp/nex5n.so.part; ls -l /setting/nex5n.so /setting/nex5n.arm /setting/env.txt /setting/mode; "
+        "cat /setting/env.txt; busybox od -c /setting/mode/dmode",
+        "echo '### END'",
+    ]
+
+
+UNINSTALL_COMMANDS = [
+    "echo '### START'",
+    # the shell itself inherits LD_PRELOAD when the hook is active: without the library every
+    # later program would fail to start (a missing LD_PRELOAD file is fatal), so drop it first
+    "unset LD_PRELOAD; rm -f /setting/mode/dmode; rm -f /setting/env.txt /setting/nex5n.arm /setting/nex5n.so; "
+    "ls -la /setting /setting/mode; echo STEP-UNINSTALL-DONE",
     "echo '### END'",
 ]
 
@@ -162,14 +235,25 @@ def run_terminal(backend, commands, path, timeout=240, end=b"### END", need=2):
     done = threading.Event()
     sink = open(path, "wb")
 
+    sent = threading.Event()
+
+    def send():
+        try:
+            time.sleep(1)
+            for c in commands:
+                ours.sendall((c + "\n").encode("latin1"))
+                time.sleep(0.5)
+        except OSError:
+            pass
+        sent.set()
+
     def talk():
-        time.sleep(1)
-        for c in commands:
-            ours.sendall((c + "\n").encode("latin1"))
-            time.sleep(0.5)
-        deadline = time.time() + timeout
+        threading.Thread(target=send, daemon=True).start()
+        deadline = None
         ours.settimeout(1)
-        while time.time() < deadline:
+        while deadline is None or time.time() < deadline:
+            if deadline is None and sent.is_set():
+                deadline = time.time() + timeout
             try:
                 d = ours.recv(65536)
             except socket.timeout:
@@ -212,13 +296,18 @@ def session(camera):
     if "--dd" in sys.argv:
         data = run_terminal(backend, DD_COMMANDS, path, timeout=900, end=b"### DUMPDONE", need=1)
     else:
-        cmds = MAPS_COMMANDS if "--maps" in sys.argv else CHECK_COMMANDS if "--check" in sys.argv else COMMANDS
-        data = run_terminal(backend, cmds, path)
+        if "--install" in sys.argv:
+            cmds = install_commands()
+        elif "--uninstall" in sys.argv:
+            cmds = UNINSTALL_COMMANDS
+        else:
+            cmds = MAPS_COMMANDS if "--maps" in sys.argv else CHECK_COMMANDS if "--check" in sys.argv else COMMANDS
+        data = run_terminal(backend, cmds, path, timeout=600)
     log(f"saved {os.path.basename(path)}: {len(data):,} bytes" + ("" if data.count(b"### END") >= 2 else " (no END marker: cut short)"))
 
 
 def wait_for_senser(seconds):
-    end = time.time() + seconds
+    deadline = time.time() + seconds
     with importDriver("libusb") as driver:
         while time.time() < deadline:
             try:

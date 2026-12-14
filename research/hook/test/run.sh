@@ -88,6 +88,22 @@ step "1e. mock, NEX5N_FILM override reaches the overlay"
 $Q $M $P -E NEX5N_FRAME_RA=$RA -E "NEX5N_FILM=tri-x 400" -E NEX5N_LOG=/tmp/nex5n-1e.log \
   /tmp/t/t_grm on /tmp/frame_film.raw > /tmp/1e.out; expect 0 $? "film override"
 grep -E '^\[nex5n\] load|^  frame site:' /r/tmp/nex5n-1e.log /tmp/1e.out
+
+step "1f. mock, NEX5N_ARM names a missing file: disarmed, forwards only"
+rm -f /r/tmp/nex5n.arm
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ARM=/tmp/nex5n.arm -E NEX5N_LOG=- /tmp/t/t_grm off 2>&1 | grep -E 'load|checks'
+expect 0 $? "disarmed without the arm file"
+
+step "1g. mock, the arm file exists: drawn, and the file is deleted (one shot)"
+touch /r/tmp/nex5n.arm
+$Q $M $P -E NEX5N_FRAME_RA=$RA -E NEX5N_ARM=/tmp/nex5n.arm -E NEX5N_LOG=- /tmp/t/t_grm on /tmp/frame_arm.raw 2>&1 | grep -E 'load|checks'
+[ ! -e /r/tmp/nex5n.arm ]; expect 0 $? "armed once, arm file consumed"
+
+step "1h. a program without libObj (busybox): loads, stays silent with a log file"
+rm -f /r/tmp/nex5n-bb.log
+$Q $P -E NEX5N_LOG=/tmp/nex5n-bb.log /bin/busybox true; expect 0 $? "busybox runs with the hook"
+[ ! -e /r/tmp/nex5n-bb.log ]; expect 0 $? "no log written outside im.elf"
+$Q $P -E NEX5N_LOG=- /bin/busybox true 2>&1 | grep -q 'load pid=.* libObj=0x0 '; expect 0 $? "stderr log still works (shell test)"
 set -e
 python3 $T/to_png.py /r/tmp/frame_on.raw /out/frame_on.png
 python3 $T/to_png.py /r/tmp/frame_film.raw /out/frame_film.png

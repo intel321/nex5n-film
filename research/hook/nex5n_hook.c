@@ -10,10 +10,17 @@
  * GetPhysicalAddress calls GRM_bitmapGetPhysicalAddress again for its inner bitmap, through the
  * PLT, so this hook runs nested inside its own real call).
  *
+ * /setting/env.txt (read by init when /setting/mode/dmode exists) preloads this library into every
+ * program started at boot, not only im.elf: where libObj.so isn't loaded it resolves nothing,
+ * logs nothing (unless NEX5N_LOG is "-", for a test from the shell) and draws nothing.
+ *
  * Environment, read once at load:
  *   NEX5N_OFF       set (any value): forward only, draw nothing
  *   NEX5N_LOG       file to append diagnostics to ("-" = stderr); unset = silent
  *   NEX5N_FILM      film name for the overlay (default "PORTRA 400"), upper-cased, <= 23 chars
+ *   NEX5N_ARM       one-shot arming file: in im.elf the hook draws only if this file exists, and
+ *                   deletes it at load. A boot that goes wrong is then followed by a cold boot
+ *                   with the hook passive (forwarding only). Unset = always armed.
  *   NEX5N_FRAME_RA  TEST ONLY: hex offset of the frame call's return address in libObj.so
  *                   (default 59edef). The mock libObj in test/ can't put its call site there.
  */
@@ -53,6 +60,7 @@ static uintptr_t frame_ra;          /* obj_base + frame_off; stays 0 when off (n
 static uint32_t frame_off = FRAME_RA_OFF;
 static volatile int enabled;        /* set by the constructor unless NEX5N_OFF */
 static const char *log_path;
+static const char *armed = "";      /* load-line note: "", " armed" or " DISARMED" */
 static char film_buf[24];
 static struct nex5n_overlay_state ov = { "PORTRA 400", 0, 36 };
 
@@ -213,11 +221,25 @@ __attribute__((constructor)) static void nex5n_init(void)
     }
     enabled = !getenv("NEX5N_OFF");
     resolve();
+    if (!obj_base) {
+        /* not im.elf: silent, unless logging to stderr (a test from the shell) */
+        if (log_path && !(log_path[0] == '-' && !log_path[1]))
+            log_path = 0;
+    } else if (enabled && (v = getenv("NEX5N_ARM")) && *v) {
+        if (access(v, F_OK) == 0 && unlink(v) == 0) {
+            armed = " armed";
+        } else {
+            enabled = 0;
+            frame_ra = 0;
+            armed = " DISARMED";
+        }
+    }
 
     if (!log_path)
         return;
     put_kv(&l, "[nex5n] load pid=", (int)getpid());
     put_s(&l, enabled ? " on" : " OFF");
+    put_s(&l, armed);
     put_s(&l, " libObj=");
     put_x(&l, obj_base);
     put_s(&l, " frame_ra=");
@@ -291,7 +313,7 @@ out:
         __sync_fetch_and_add(&n.drawn, 1);
     else
         __sync_fetch_and_add(&n.skip[why], 1);
-    if (log_path && (k < 4 || !(k & 255))) {
+    if (log_path && (k < 4 || (!(k & 255) && k < 4096))) {  /* bounded: 4 + 15 lines */
         struct line l;
     l.n = 0;
         put_kv(&l, "[nex5n] frame #", k);
